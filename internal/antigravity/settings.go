@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"agy-byom/internal/config"
 )
@@ -213,7 +214,7 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 		doc := map[string]any{}
 		var origRaw []byte
 		fileExisted := false
-		if raw, rerr := os.ReadFile(path); rerr == nil {
+		if raw, rerr := readFileRetry(path); rerr == nil {
 			origRaw = raw
 			fileExisted = true
 			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
@@ -270,7 +271,7 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 		if len(desired) == 0 {
 			return changed, nil
 		}
-		raw, rerr := os.ReadFile(path)
+		raw, rerr := readFileRetry(path)
 		if rerr != nil {
 			if errors.Is(rerr, os.ErrNotExist) && attempt < maxAttempts-1 {
 				continue
@@ -532,6 +533,22 @@ func writeJSONAtomicIfChanged(path string, doc any) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func readFileRetry(path string) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			return b, nil
+		}
+		lastErr = err
+		if !isTransientFileError(err) {
+			return nil, err
+		}
+		time.Sleep(time.Duration(10*(attempt+1)) * time.Millisecond)
+	}
+	return nil, lastErr
 }
 
 func writeBytesAtomic(path string, b []byte) error {

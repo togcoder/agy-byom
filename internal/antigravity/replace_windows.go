@@ -3,7 +3,9 @@
 package antigravity
 
 import (
+	"errors"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -13,6 +15,19 @@ const (
 )
 
 var moveFileExW = syscall.NewLazyDLL("kernel32.dll").NewProc("MoveFileExW")
+
+// Windows returns these when another process (Antigravity, an editor, an
+// antivirus scanner) has the destination open without FILE_SHARE_DELETE.
+// The handle is usually short-lived, so retry briefly instead of failing the
+// whole sync.
+const (
+	errorAccessDenied     = syscall.Errno(5)
+	errorSharingViolation = syscall.Errno(32)
+)
+
+func isTransientFileError(err error) bool {
+	return errors.Is(err, errorAccessDenied) || errors.Is(err, errorSharingViolation)
+}
 
 // replaceFile atomically replaces dst with src on Windows. os.Rename does not
 // replace an existing destination on Windows, unlike Unix platforms.
@@ -25,16 +40,24 @@ func replaceFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	r1, _, callErr := moveFileExW.Call(
-		uintptr(unsafe.Pointer(srcPtr)),
-		uintptr(unsafe.Pointer(dstPtr)),
-		moveFileReplaceExisting|moveFileWriteThrough,
-	)
-	if r1 == 0 {
-		if callErr != syscall.Errno(0) {
-			return callErr
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		r1, _, callErr := moveFileExW.Call(
+			uintptr(unsafe.Pointer(srcPtr)),
+			uintptr(unsafe.Pointer(dstPtr)),
+			moveFileReplaceExisting|moveFileWriteThrough,
+		)
+		if r1 != 0 {
+			return nil
 		}
-		return syscall.EINVAL
+		lastErr = callErr
+		if !isTransientFileError(callErr) {
+			break
+		}
+		time.Sleep(time.Duration(10*(attempt+1)) * time.Millisecond)
 	}
-	return nil
+	if lastErr != nil && lastErr != syscall.Errno(0) {
+		return lastErr
+	}
+	return syscall.EINVAL
 }
