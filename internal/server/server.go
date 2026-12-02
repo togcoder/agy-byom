@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"agy-byom/internal/auth"
@@ -16,15 +19,86 @@ import (
 	"agy-byom/internal/telemetry"
 )
 
+type sessionCounter struct {
+	count uint64
+	last  time.Time
+}
+
 type Server struct {
-	store      *config.Store
-	guard      *router.Guard
-	telemetry  *telemetry.Store
-	cloudCode  *cloudCodeClient
-	siwc       *auth.SIWCManager
-	httpClient *http.Client
-	startedAt  time.Time
-	mux        *http.ServeMux
+	store         *config.Store
+	guard         *router.Guard
+	telemetry     *telemetry.Store
+	cloudCode     *cloudCodeClient
+	siwc          *auth.SIWCManager
+	httpClient    *http.Client
+	startedAt     time.Time
+	mux           *http.ServeMux
+	sessionMu     sync.Mutex
+	sessionCounts map[string]*sessionCounter
+	rotateEvery   int
+}
+
+// defaultSessionRotateEvery is deliberately below the 100-request per-session
+// cap used by some relays (Xingchi). Each 80 requests starts a fresh key.
+const defaultSessionRotateEvery = 80
+
+func sessionRotateLimit() int {
+	if v := strings.TrimSpace(os.Getenv("AGY_BYOM_ROTATE_EVERY")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultSessionRotateEvery
+}
+
+// nextSessionBucket returns the key bucket for the next request in a
+// conversation. Buckets rotate every 80 requests.
+func (s *Server) nextSessionBucket(sessionKey string) int {
+	if sessionKey == "" {
+		return 0
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if s.sessionCounts == nil {
+		s.sessionCounts = make(map[string]*sessionCounter)
+	}
+	c := s.sessionCounts[sessionKey]
+	if c == nil {
+		c = &sessionCounter{}
+		s.sessionCounts[sessionKey] = c
+	}
+	c.count++
+	c.last = time.Now()
+	if len(s.sessionCounts) > 2048 {
+		cutoff := time.Now().Add(-24 * time.Hour)
+		for k, v := range s.sessionCounts {
+			if v.last.Before(cutoff) {
+				delete(s.sessionCounts, k)
+			}
+		}
+	}
+	return int((c.count - 1) / uint64(s.rotateEvery))
+}
+
+// advanceSessionBucket forces this conversation onto a fresh key after the
+// upstream reports its per-session request cap. It returns the new bucket.
+func (s *Server) advanceSessionBucket(sessionKey string) int {
+	if sessionKey == "" {
+		return 0
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	if s.sessionCounts == nil {
+		s.sessionCounts = make(map[string]*sessionCounter)
+	}
+	c := s.sessionCounts[sessionKey]
+	if c == nil {
+		c = &sessionCounter{}
+		s.sessionCounts[sessionKey] = c
+	}
+	c.count = (c.count/uint64(s.rotateEvery)+1)*uint64(s.rotateEvery) + 1
+	c.last = time.Now()
+	return int((c.count - 1) / uint64(s.rotateEvery))
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {
@@ -34,12 +108,13 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		headerTimeout = 120 * time.Second
 	}
 	s := &Server{
-		store:     store,
-		guard:     router.NewGuard(cfg.Guardrails),
-		telemetry: tel,
-		cloudCode: newCloudCodeClient(),
-		startedAt: time.Now().UTC(),
-		mux:       http.NewServeMux(),
+		store:       store,
+		guard:       router.NewGuard(cfg.Guardrails),
+		telemetry:   tel,
+		cloudCode:   newCloudCodeClient(),
+		startedAt:   time.Now().UTC(),
+		mux:         http.NewServeMux(),
+		rotateEvery: sessionRotateLimit(),
 	}
 	s.httpClient = &http.Client{
 		// Timeout=0 so long streaming responses are never killed mid-stream;

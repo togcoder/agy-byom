@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -587,9 +589,28 @@ func isOfficialOpenAIBase(baseURL string) bool {
 	return strings.EqualFold(u.Host, "api.openai.com")
 }
 
-func derivePromptCacheKey(providerID, modelID string) string {
-	sum := sha256.Sum256([]byte(providerID + ":" + modelID))
+func derivePromptCacheKey(providerID, modelID, sessionKey string, bucket int) string {
+	seed := fmt.Sprintf("%s:%s:%s:%d", providerID, modelID, sessionKey, bucket)
+	sum := sha256.Sum256([]byte(seed))
 	return "agy-byom-" + hex.EncodeToString(sum[:8])
+}
+
+// isSessionLimitError reports whether an upstream 400 is the relay's
+// per-session request cap (Xingchi returns session_request_limit_exceeded).
+func isSessionLimitError(body []byte) bool {
+	low := strings.ToLower(string(body))
+	for _, marker := range []string{
+		"session_request_limit_exceeded",
+		"session_request_limit",
+		"100 次请求上限",
+		"limit of 100 requests",
+		"100 requests per session",
+	} {
+		if strings.Contains(low, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) executeResponsesTarget(
@@ -700,27 +721,45 @@ func (s *Server) executeResponsesOnce(
 		codexAccountID = ti.ChatGPTAccountID
 	}
 
-	// OpenAI's official /v1/responses endpoint streams reliably and returns
-	// full usage + encrypted reasoning on response.completed.
-	rReq, err := protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
-		TranslateOptions: protocol.TranslateOptions{
-			Model:          target.Model,
-			Stream:         isStream,
-			EffortOverride: target.EffortOverride,
-			PromptCache:    cfg.Routing.PromptCacheControl,
-			SkipCache:      target.Reason == "background-guard",
-			PromptCacheKey: derivePromptCacheKey(target.Provider.ID, target.Model.ID),
-		},
-		OfficialOpenAI: officialOpenAI,
-		Subscription:   isSIWC && !isCodex,
-		CodexBackend:   isCodex,
-	})
-	if err != nil {
-		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+	// Keep each conversation on its own prompt-cache/session key. Relays such
+	// as Xingchi cap the number of requests sharing one key (100), so rotate
+	// to a fresh key every 80 requests and fall back to a new key if the
+	// upstream still reports the cap.
+	sessionKey := strings.TrimSpace(gReq.SessionID)
+	if sessionKey == "" {
+		sessionKey = protocol.ConversationFingerprint(gReq)
 	}
-	payload, err := json.Marshal(rReq)
+	bucket := s.nextSessionBucket(sessionKey)
+	buildPayload := func(bucket int) ([]byte, int, error) {
+		cacheKey := derivePromptCacheKey(target.Provider.ID, target.Model.ID, sessionKey, bucket)
+		rReq, err := protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
+			TranslateOptions: protocol.TranslateOptions{
+				Model:          target.Model,
+				Stream:         isStream,
+				EffortOverride: target.EffortOverride,
+				PromptCache:    cfg.Routing.PromptCacheControl,
+				SkipCache:      target.Reason == "background-guard",
+				PromptCacheKey: cacheKey,
+			},
+			OfficialOpenAI: officialOpenAI,
+			Subscription:   isSIWC && !isCodex,
+			CodexBackend:   isCodex,
+		})
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		payload, err := json.Marshal(rReq)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		if os.Getenv("AGY_BYOM_DEBUG_SESSION") != "" {
+			log.Printf("session debug: hasSessionId=%t bucket=%d bodyKey=%s", strings.TrimSpace(gReq.SessionID) != "", bucket, rReq.PromptCacheKey)
+		}
+		return payload, http.StatusOK, nil
+	}
+	payload, buildStatus, err := buildPayload(bucket)
 	if err != nil {
-		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
+		return buildStatus, 0, protocol.UsageSnapshot{}, err
 	}
 
 	endpoint := buildOpenAIResponsesURL(prov.BaseURL)
@@ -745,6 +784,7 @@ func (s *Server) executeResponsesOnce(
 		retries = 0
 	}
 	refreshedOn401 := false
+	sessionRetries := 0
 	var resp *http.Response
 	var reqErr error
 	for try := 0; ; try++ {
@@ -757,7 +797,7 @@ func (s *Server) executeResponsesOnce(
 			httpReq.Header.Set("Accept", "text/event-stream")
 		}
 		if isCodex {
-			auth.ApplyCodexHeaders(httpReq, codexAccountID, derivePromptCacheKey(target.Provider.ID, target.Model.ID))
+			auth.ApplyCodexHeaders(httpReq, codexAccountID, derivePromptCacheKey(target.Provider.ID, target.Model.ID, "", 0))
 		}
 		applyProviderAuth(httpReq, prov)
 
@@ -781,6 +821,25 @@ func (s *Server) executeResponsesOnce(
 			prov.APIKey = config.NewSecret(siwcToken)
 			try-- // the auth retry does not consume an upstream retry slot
 			continue
+		}
+		// A relay's per-session request cap can arrive as 400 or 429. Rotate
+		// to a fresh key and retry transparently instead of surfacing it.
+		if reqErr == nil && !isSIWC && resp.StatusCode >= 400 && resp.StatusCode != http.StatusUnauthorized && sessionRetries < 2 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			_ = resp.Body.Close()
+			if isSessionLimitError(body) {
+				sessionRetries++
+				bucket = s.advanceSessionBucket(sessionKey)
+				nextPayload, status, berr := buildPayload(bucket)
+				if berr != nil {
+					return status, 0, protocol.UsageSnapshot{}, berr
+				}
+				payload = nextPayload
+				resp = nil
+				try-- // the session retry does not consume a network retry slot
+				continue
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		if (reqErr == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests) || try >= retries {
 			break

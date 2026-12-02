@@ -461,9 +461,12 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		if len(out.Tools) > 0 || out.Reasoning != nil {
 			out.Include = []string{"reasoning.encrypted_content"}
 		}
-		if opts.PromptCache && !opts.SkipCache && opts.PromptCacheKey != "" {
-			out.PromptCacheKey = opts.PromptCacheKey
-		}
+	}
+	// Some relays (e.g. Xingchi) use prompt_cache_key as the per-conversation
+	// session identifier and cap the number of requests sharing one key. Send
+	// the per-conversation key for third-party Responses endpoints too.
+	if opts.PromptCache && !opts.SkipCache && opts.PromptCacheKey != "" {
+		out.PromptCacheKey = opts.PromptCacheKey
 	}
 
 	return out, nil
