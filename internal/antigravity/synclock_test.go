@@ -193,6 +193,10 @@ func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 			if os.WriteFile(tmp, b, 0o600) == nil {
 				_ = replaceFile(tmp, settingsPath)
 			}
+			// Pace the simulated editor so the test exercises interleaving
+			// rather than a pathological rename storm that starves both
+			// writers under Windows file-sharing rules.
+			time.Sleep(time.Millisecond)
 		}
 	}()
 

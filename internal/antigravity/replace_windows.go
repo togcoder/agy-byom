@@ -41,7 +41,7 @@ func replaceFile(src, dst string) error {
 		return err
 	}
 	var lastErr error
-	for attempt := 0; attempt < 10; attempt++ {
+	for attempt := 0; attempt < 20; attempt++ {
 		r1, _, callErr := moveFileExW.Call(
 			uintptr(unsafe.Pointer(srcPtr)),
 			uintptr(unsafe.Pointer(dstPtr)),
@@ -54,7 +54,14 @@ func replaceFile(src, dst string) error {
 		if !isTransientFileError(callErr) {
 			break
 		}
-		time.Sleep(time.Duration(10*(attempt+1)) * time.Millisecond)
+		// Back off up to 100ms per attempt. Antivirus scanners and editors
+		// can hold the destination briefly right after a rename, so a short
+		// fixed retry window is not always enough.
+		delay := 10 * (attempt + 1)
+		if delay > 100 {
+			delay = 100
+		}
+		time.Sleep(time.Duration(delay) * time.Millisecond)
 	}
 	if lastErr != nil && lastErr != syscall.Errno(0) {
 		return lastErr
