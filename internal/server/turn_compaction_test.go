@@ -159,3 +159,54 @@ func TestCompactGeminiForTurnLimitNoChangeWhenShort(t *testing.T) {
 		t.Fatal("short request should be returned unchanged")
 	}
 }
+
+func TestCompactGeminiForInputBudget(t *testing.T) {
+	bulk := strings.Repeat("x", 8000)
+	contents := make([]protocol.GeminiContent, 0, 200)
+	for i := 1; i <= 100; i++ {
+		contents = append(contents,
+			protocol.GeminiContent{Role: "user", Parts: []protocol.GeminiPart{{Text: bulk + " question"}}},
+			protocol.GeminiContent{Role: "model", Parts: []protocol.GeminiPart{{Text: bulk + " answer"}}},
+		)
+	}
+	contents = append(contents, protocol.GeminiContent{Role: "user", Parts: []protocol.GeminiPart{{Text: "latest question"}}})
+	req := &protocol.GeminiRequest{Contents: contents}
+
+	const budget = 100_000
+	before := protocol.ExtractRequestSignals(req).ApproxInputTokens
+	if before <= budget {
+		t.Fatalf("test request is not over budget: %d", before)
+	}
+
+	compacted, changed := compactGeminiForInputBudget(req, budget)
+	if !changed {
+		t.Fatal("expected input-budget compaction")
+	}
+	if len(compacted.Contents) >= len(req.Contents) {
+		t.Fatalf("compaction did not reduce contents: %d -> %d", len(req.Contents), len(compacted.Contents))
+	}
+	after := protocol.ExtractRequestSignals(compacted).ApproxInputTokens
+	if after > budget {
+		t.Fatalf("compacted request still over budget: %d > %d", after, budget)
+	}
+	if got := compacted.Contents[len(compacted.Contents)-1].Parts[0].Text; got != "latest question" {
+		t.Fatalf("latest turn was not preserved: %q", got)
+	}
+	if !strings.Contains(compacted.Contents[0].Parts[0].Text, "[agy-byom compacted history]") {
+		t.Fatal("compacted history marker is missing")
+	}
+}
+
+func TestCompactGeminiForInputBudgetDisabledWhenUnderBudget(t *testing.T) {
+	req := &protocol.GeminiRequest{Contents: []protocol.GeminiContent{
+		{Role: "user", Parts: []protocol.GeminiPart{{Text: "hi"}}},
+		{Role: "model", Parts: []protocol.GeminiPart{{Text: "hello"}}},
+	}}
+	compacted, changed := compactGeminiForInputBudget(req, 180_000)
+	if changed || compacted != req {
+		t.Fatal("request under budget should be returned unchanged")
+	}
+	if compacted, changed := compactGeminiForInputBudget(req, 0); changed || compacted != req {
+		t.Fatal("zero budget should disable compaction")
+	}
+}

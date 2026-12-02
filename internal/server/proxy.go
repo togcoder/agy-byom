@@ -104,6 +104,20 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targets := append([]router.ResolvedTarget{plan.Primary}, plan.Fallbacks...)
+
+	// Long bodies can make some relays drop or ignore tool definitions even
+	// when the model's nominal context window is larger. Fold older turns
+	// proactively instead of waiting for a 400 or a text-only reply.
+	if budget := inputTokenBudget(); budget > 0 && sig.ApproxInputTokens > budget {
+		beforeCount := len(gReq.Contents)
+		if compacted, changed := compactGeminiForInputBudget(&gReq, budget); changed {
+			gReq = *compacted
+			after := protocol.ExtractRequestSignals(&gReq)
+			log.Printf("input compaction: approx=%d budget=%d contents=%d -> %d approx_after=%d tools=%t",
+				sig.ApproxInputTokens, budget, beforeCount, len(gReq.Contents), after.ApproxInputTokens, after.HasTools)
+		}
+	}
+
 	reqID := newRequestID()
 	start := time.Now()
 
@@ -112,6 +126,31 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	for attemptIdx, target := range targets {
 		fallbackUsed := attemptIdx > 0
+		if os.Getenv("AGY_BYOM_DEBUG_TOOLS") != "" {
+			mode := "-"
+			if gReq.ToolConfig != nil && gReq.ToolConfig.FunctionCallingConfig != nil && gReq.ToolConfig.FunctionCallingConfig.Mode != "" {
+				mode = gReq.ToolConfig.FunctionCallingConfig.Mode
+			}
+			decls := 0
+			names := make([]string, 0, 5)
+			for _, t := range gReq.Tools {
+				for _, fn := range t.FunctionDeclarations {
+					decls++
+					if len(names) < 5 {
+						names = append(names, fn.Name)
+					}
+				}
+			}
+			sysChars := 0
+			if sys := gReq.EffectiveSystem(); sys != nil {
+				for _, p := range sys.Parts {
+					sysChars += len(p.Text)
+				}
+			}
+			log.Printf("tools-debug: path=%s req=%s resolved=%s effort=%s contents=%d tools=%d mode=%s sysChars=%d names=%s",
+				path, requestedModel, target.Model.ID, resolveLoggedEffort(&gReq, target),
+				len(gReq.Contents), decls, mode, sysChars, strings.Join(names, ","))
+		}
 		var statusCode int
 		var ttftMs int64
 		var usage protocol.UsageSnapshot

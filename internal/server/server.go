@@ -36,6 +36,18 @@ type Server struct {
 	sessionMu     sync.Mutex
 	sessionCounts map[string]*sessionCounter
 	rotateEvery   int
+	jsonCacheMu   sync.Mutex
+	jsonCache     map[string]cachedJSONResponse
+}
+
+// cachedJSONResponse keeps the last good upstream JSON body for idempotent
+// config endpoints. If the upstream stalls past the client's deadline, serving
+// this stale copy is better than letting Antigravity fall back to CCPA without
+// the BYOM orchestrator/executor roles.
+type cachedJSONResponse struct {
+	body        []byte
+	contentType string
+	storedAt    time.Time
 }
 
 // defaultSessionRotateEvery is deliberately below the 100-request per-session

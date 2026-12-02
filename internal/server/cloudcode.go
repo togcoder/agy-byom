@@ -3,12 +3,15 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
@@ -177,10 +180,114 @@ func (s *Server) handleCloudCode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAICode(w http.ResponseWriter, r *http.Request) {
 	upstreams := s.cloudCode.aiCodeUpstreams()
 	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, ":fetchConfig") {
-		s.proxyUpstreamAndMutateJSON(w, r, upstreams, false, InjectOrchestratorRolesIntoAICodeConfig)
+		s.proxyFetchConfig(w, r, upstreams)
 		return
 	}
 	s.handleUpstreamPassthrough(w, r, upstreams, false)
+}
+
+// proxyFetchConfig proxies AICode's config endpoint and keeps the last good
+// JSON body. Antigravity gives this request a short deadline; when the upstream
+// stalls, the language server otherwise falls back to CCPA config without the
+// BYOM orchestrator/executor roles. The cached body is re-mutated with the
+// current config on every serve, so role changes still take effect.
+func (s *Server) proxyFetchConfig(w http.ResponseWriter, r *http.Request, upstreams []string) {
+	key := fetchConfigCacheKey(r)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	upReq := r.Clone(ctx)
+
+	resp, _, err := s.doUpstreamRequest(upReq, upstreams, nil, false)
+	if err != nil {
+		if s.serveCachedFetchConfig(w, key) {
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream error: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		if s.serveCachedFetchConfig(w, key) {
+			return
+		}
+		copyResponseHeaders(w.Header(), resp.Header, false)
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+
+	rawBody, err := readPossiblyGzipped(resp)
+	if err != nil {
+		if s.serveCachedFetchConfig(w, key) {
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read upstream response"})
+		return
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(rawBody, &doc); err != nil {
+		copyResponseHeaders(w.Header(), resp.Header, true)
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawBody)
+		return
+	}
+
+	s.storeCachedFetchConfig(key, rawBody, resp.Header.Get("Content-Type"))
+	InjectOrchestratorRolesIntoAICodeConfig(doc, s.store.Get())
+
+	outBytes, err := json.Marshal(doc)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to encode modified upstream response"})
+		return
+	}
+	copyResponseHeaders(w.Header(), resp.Header, true)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(outBytes)
+}
+
+func fetchConfigCacheKey(r *http.Request) string {
+	auth := r.Header.Get("Authorization") + "\x00" + r.Header.Get("X-Goog-Api-Key")
+	sum := sha256.Sum256([]byte(auth))
+	return fmt.Sprintf("%s|%x", r.URL.Path, sum[:8])
+}
+
+func (s *Server) storeCachedFetchConfig(key string, body []byte, contentType string) {
+	cp := append([]byte(nil), body...)
+	s.jsonCacheMu.Lock()
+	if s.jsonCache == nil {
+		s.jsonCache = make(map[string]cachedJSONResponse)
+	}
+	s.jsonCache[key] = cachedJSONResponse{body: cp, contentType: contentType, storedAt: time.Now()}
+	s.jsonCacheMu.Unlock()
+}
+
+func (s *Server) serveCachedFetchConfig(w http.ResponseWriter, key string) bool {
+	s.jsonCacheMu.Lock()
+	entry, ok := s.jsonCache[key]
+	s.jsonCacheMu.Unlock()
+	if !ok {
+		return false
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(entry.body, &doc); err != nil {
+		return false
+	}
+	InjectOrchestratorRolesIntoAICodeConfig(doc, s.store.Get())
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return false
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Agy-Byom-Cache", "hit")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(out)
+	return true
 }
 
 func (s *Server) proxyUpstreamAndMutateJSON(

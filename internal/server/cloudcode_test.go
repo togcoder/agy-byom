@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"agy-byom/internal/config"
@@ -306,6 +307,89 @@ func TestAICodeFetchConfigInjectsBYOMExecutors(t *testing.T) {
 	want := "gemini-4-hydrogen,byom/minimax-m3.1-flash"
 	if strings.Join(roles.Executors, ",") != want {
 		t.Fatalf("expected executors %s, got %v", want, roles.Executors)
+	}
+}
+
+func TestAICodeFetchConfigServesCachedBodyOnUpstreamFailure(t *testing.T) {
+	var calls int32
+	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"experimentConfig": {
+					"experimentFlags": [
+						{"name": "orchestrator-model-roles", "stringValue": "{\"orchestrators\":[\"gemini-4-neon\"],\"executors\":[\"gemini-4-hydrogen\"]}"}
+					]
+				}
+			}`))
+			return
+		}
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	defer mockAI.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID:      "qwen",
+		Name:    "Qwen",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: "https://api.qwen.example.com",
+		APIKey:  config.NewSecret("sk-qw"),
+		Models: []config.ModelConfig{{
+			ID: "qwen4-max", Alias: "qwen4-max", Name: "Qwen 4 Max", Enabled: true,
+		}},
+	}}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.cloudCode.aiCodeOverride = mockAI.URL
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	first, err := http.Get(ts.URL + "/v1alpha:fetchConfig")
+	if err != nil {
+		t.Fatalf("first get: %v", err)
+	}
+	first.Body.Close()
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first expected 200, got %d", first.StatusCode)
+	}
+
+	second, err := http.Get(ts.URL + "/v1alpha:fetchConfig")
+	if err != nil {
+		t.Fatalf("second get: %v", err)
+	}
+	defer second.Body.Close()
+	if second.StatusCode != http.StatusOK {
+		t.Fatalf("expected cached 200 after upstream failure, got %d", second.StatusCode)
+	}
+	if second.Header.Get("X-Agy-Byom-Cache") != "hit" {
+		t.Fatalf("expected cache hit header, got %q", second.Header.Get("X-Agy-Byom-Cache"))
+	}
+	var doc struct {
+		ExperimentConfig struct {
+			ExperimentFlags []struct {
+				Name        string `json:"name"`
+				StringValue string `json:"stringValue"`
+			} `json:"experimentFlags"`
+		} `json:"experimentConfig"`
+	}
+	if err := json.NewDecoder(second.Body).Decode(&doc); err != nil {
+		t.Fatalf("decode cached: %v", err)
+	}
+	if len(doc.ExperimentConfig.ExperimentFlags) != 1 {
+		t.Fatalf("expected 1 flag, got %+v", doc.ExperimentConfig.ExperimentFlags)
+	}
+	if !strings.Contains(doc.ExperimentConfig.ExperimentFlags[0].StringValue, "byom/qwen4-max") {
+		t.Fatalf("cached roles missing BYOM key: %s", doc.ExperimentConfig.ExperimentFlags[0].StringValue)
 	}
 }
 

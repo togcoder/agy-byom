@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,10 +13,11 @@ import (
 )
 
 const (
-	defaultTurnLimit     = 100
-	turnLimitMargin      = 5
-	maxCompactedHistory  = 200_000
-	maxCompactedPartSize = 8_000
+	defaultTurnLimit        = 100
+	turnLimitMargin         = 5
+	defaultInputTokenBudget = 180_000
+	maxCompactedHistory     = 200_000
+	maxCompactedPartSize    = 8_000
 )
 
 var turnLimitPatterns = []*regexp.Regexp{
@@ -130,6 +132,46 @@ func turnKeepBudget(limit int) int {
 		keep = 90
 	}
 	return keep
+}
+
+// inputTokenBudget is the proactive history budget. Requests estimated above
+// it are folded before they reach the upstream. Zero disables the guard.
+// Some relays accept a 400k-token model but silently degrade or drop tool
+// definitions when the body grows past roughly 200k tokens; keeping a margin
+// below that keeps tool calls reliable in long conversations.
+func inputTokenBudget() int {
+	if v := strings.TrimSpace(os.Getenv("AGY_BYOM_INPUT_TOKEN_BUDGET")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return defaultInputTokenBudget
+}
+
+// compactGeminiForInputBudget folds older turns until the local token estimate
+// fits the budget. It tries progressively smaller suffixes so the most recent
+// context is always preserved; when even the smallest suffix does not fit (for
+// example, one huge recent message), it returns that smallest fold.
+func compactGeminiForInputBudget(req *protocol.GeminiRequest, budget int) (*protocol.GeminiRequest, bool) {
+	if req == nil || budget <= 0 || len(req.Contents) < 2 {
+		return req, false
+	}
+	if protocol.ExtractRequestSignals(req).ApproxInputTokens <= budget {
+		return req, false
+	}
+
+	for _, keep := range []int{90, 60, 40, 30, 20, 10, 3} {
+		compacted, ok := compactGeminiForTurnLimit(req, keep+turnLimitMargin, 0)
+		if !ok {
+			continue
+		}
+		if protocol.ExtractRequestSignals(compacted).ApproxInputTokens <= budget {
+			return compacted, true
+		}
+	}
+
+	compacted, ok := compactGeminiForTurnLimit(req, 3+turnLimitMargin, 0)
+	return compacted, ok
 }
 
 // compactGeminiForTurnLimit folds everything before a safe recent boundary
@@ -273,7 +315,7 @@ func flattenCompactedHistory(contents []protocol.GeminiContent) string {
 
 	var b strings.Builder
 	b.WriteString("[agy-byom compacted history]\n")
-	b.WriteString("The earliest turns of this conversation were folded into this single message to satisfy the provider's per-conversation turn limit. The most recent turns are preserved verbatim after this message.\n\n")
+	b.WriteString("The earliest turns of this conversation were folded into this single message to keep the request within the provider's turn and input limits. The most recent turns are preserved verbatim after this message.\n\n")
 	if keepFrom > 0 {
 		b.WriteString("[... earlier history omitted ...]\n\n")
 	}
