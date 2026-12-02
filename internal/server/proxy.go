@@ -785,6 +785,7 @@ func (s *Server) executeResponsesOnce(
 	}
 	refreshedOn401 := false
 	sessionRetries := 0
+	turnCompactions := 0
 	var resp *http.Response
 	var reqErr error
 	for try := 0; ; try++ {
@@ -824,10 +825,31 @@ func (s *Server) executeResponsesOnce(
 		}
 		// A relay's per-session request cap can arrive as 400 or 429. Rotate
 		// to a fresh key and retry transparently instead of surfacing it.
-		if reqErr == nil && !isSIWC && resp.StatusCode >= 400 && resp.StatusCode != http.StatusUnauthorized && sessionRetries < 2 {
+		// A turn-history cap is different: the request itself must be
+		// compacted, because the upstream counts the turns it receives.
+		if reqErr == nil && !isSIWC && resp.StatusCode >= 400 && resp.StatusCode != http.StatusUnauthorized &&
+			(sessionRetries < 2 || turnCompactions < 2) {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
-			if isSessionLimitError(body) {
+			if isTurnLimitError(body) && turnCompactions < 2 {
+				limit := parseTurnLimit(body)
+				compacted, changed := compactGeminiForTurnLimit(gReq, limit, turnCompactions)
+				if changed {
+					turnCompactions++
+					log.Printf("turn compaction: limit=%d attempt=%d contents=%d->%d",
+						limit, turnCompactions, len(gReq.Contents), len(compacted.Contents))
+					gReq = compacted
+					nextPayload, status, berr := buildPayload(bucket)
+					if berr != nil {
+						return status, 0, protocol.UsageSnapshot{}, berr
+					}
+					payload = nextPayload
+					resp = nil
+					try-- // the compaction retry does not consume a network retry slot
+					continue
+				}
+			}
+			if isSessionLimitError(body) && sessionRetries < 2 {
 				sessionRetries++
 				bucket = s.advanceSessionBucket(sessionKey)
 				nextPayload, status, berr := buildPayload(bucket)
