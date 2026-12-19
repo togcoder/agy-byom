@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
@@ -17,6 +19,31 @@ const (
 	// thoughtSignature must be valid standard base64.
 	PlaceholderThoughtSignature = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
 )
+
+// ConversationFingerprint returns a stable, non-reversible identifier for the
+// conversation carried by req. It hashes the first user turn; callers prefer
+// the client-provided sessionId when it is present. The value is used as a
+// cache/session key so separate chats do not share the upstream provider's
+// per-session request quota.
+func ConversationFingerprint(req *GeminiRequest) string {
+	if req == nil {
+		return ""
+	}
+	h := sha256.New()
+	for _, c := range req.Contents {
+		if c.Role != "user" && c.Role != "" {
+			continue
+		}
+		for _, p := range c.Parts {
+			if p.Text != "" {
+				_, _ = h.Write([]byte(p.Text))
+				sum := h.Sum(nil)
+				return hex.EncodeToString(sum[:8])
+			}
+		}
+	}
+	return ""
+}
 
 // IsPlaceholderThoughtSignature reports whether sig is empty or represents the
 // synthetic Gemini placeholder thought signature (in either base64 or raw form).

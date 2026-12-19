@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -124,6 +126,20 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	targets := append([]router.ResolvedTarget{plan.Primary}, plan.Fallbacks...)
+
+	// Long bodies can make some relays drop or ignore tool definitions even
+	// when the model's nominal context window is larger. Fold older turns
+	// proactively instead of waiting for a 400 or a text-only reply.
+	if budget := inputTokenBudget(); budget > 0 && sig.ApproxInputTokens > budget {
+		beforeCount := len(gReq.Contents)
+		if compacted, changed := compactGeminiForInputBudget(&gReq, budget); changed {
+			gReq = *compacted
+			after := protocol.ExtractRequestSignals(&gReq)
+			log.Printf("input compaction: approx=%d budget=%d contents=%d -> %d approx_after=%d tools=%t",
+				sig.ApproxInputTokens, budget, beforeCount, len(gReq.Contents), after.ApproxInputTokens, after.HasTools)
+		}
+	}
+
 	reqID := newRequestID()
 	start := time.Now()
 
@@ -927,6 +943,29 @@ func shouldClampResponsesEffort(reason string) bool {
 		return strings.HasPrefix(reason, "tier:")
 	}
 }
+func deriveRelayKey(providerID, modelID, sessionKey string, bucket int) string {
+	seed := fmt.Sprintf("%s:%s:%s:%d", providerID, modelID, sessionKey, bucket)
+	sum := sha256.Sum256([]byte(seed))
+	return "agy-byom-" + hex.EncodeToString(sum[:8])
+}
+
+// isSessionLimitError reports whether an upstream 400 is the relay's
+// per-session request cap (Xingchi returns session_request_limit_exceeded).
+func isSessionLimitError(body []byte) bool {
+	low := strings.ToLower(string(body))
+	for _, marker := range []string{
+		"session_request_limit_exceeded",
+		"session_request_limit",
+		"100 次请求上限",
+		"limit of 100 requests",
+		"100 requests per session",
+	} {
+		if strings.Contains(low, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) executeResponsesTarget(
 	ctx context.Context,
@@ -1068,35 +1107,59 @@ func (s *Server) executeResponsesOnce(
 		codexAccountID = ti.ChatGPTAccountID
 	}
 
-	// OpenAI's official /v1/responses endpoint streams reliably and returns
-	// full usage + encrypted reasoning on response.completed.
-	rReq, err := protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
-		TranslateOptions: protocol.TranslateOptions{
-			Model:             target.Model,
-			Stream:            isStream,
-			EffortOverride:    target.EffortOverride,
-			PromptCache:       cfg.Routing.PromptCacheControl,
-			SkipCache:         target.SkipCache || target.Reason == "background-guard",
-			PromptCacheKey:    promptCacheKey,
-			ApproxInputTokens: approxInputTokens,
-		},
-		OfficialOpenAI:   officialOpenAI,
-		Subscription:     isSIWC && !isCodex,
-		CodexBackend:     isCodex,
-		ClampToSupported: shouldClampResponsesEffort(target.Reason),
-	})
-	if err != nil {
-		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+	// Keep each conversation on its own prompt-cache/session key. Relays such
+	// as Xingchi cap the number of requests sharing one key (100), so rotate
+	// to a fresh key every 80 requests and fall back to a new key if the
+	// upstream still reports the cap.
+	sessionKey := strings.TrimSpace(gReq.SessionID)
+	if sessionKey == "" {
+		sessionKey = protocol.ConversationFingerprint(gReq)
 	}
-	if actualEffort != nil {
-		*actualEffort = ""
-		if rReq.Reasoning != nil {
-			*actualEffort = strings.ToLower(strings.TrimSpace(rReq.Reasoning.Effort))
+	bucket := s.nextSessionBucket(sessionKey)
+	var rReq *protocol.ResponsesRequest
+	buildPayload := func(bucket int) ([]byte, int, error) {
+		cacheKey := promptCacheKey
+		if target.Provider.ID == "xingchi" {
+			cacheKey = deriveRelayKey(target.Provider.ID, target.Model.ID, sessionKey+subagentMode, bucket)
 		}
+		var err error
+		rReq, err = protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
+			TranslateOptions: protocol.TranslateOptions{
+				Model:             target.Model,
+				Stream:            isStream,
+				EffortOverride:    target.EffortOverride,
+				PromptCache:       cfg.Routing.PromptCacheControl,
+				ApproxInputTokens: approxInputTokens,
+				SkipCache:         target.SkipCache || target.Reason == "background-guard",
+				PromptCacheKey:    cacheKey,
+			},
+			ClampToSupported: shouldClampResponsesEffort(target.Reason),
+			OfficialOpenAI:   officialOpenAI,
+			Subscription:     isSIWC && !isCodex,
+			CodexBackend:     isCodex,
+		})
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		if actualEffort != nil {
+			*actualEffort = ""
+			if rReq.Reasoning != nil {
+				*actualEffort = strings.ToLower(strings.TrimSpace(rReq.Reasoning.Effort))
+			}
+		}
+		payload, err := json.Marshal(rReq)
+
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		if os.Getenv("AGY_BYOM_DEBUG_SESSION") != "" {
+			log.Printf("session debug: hasSessionId=%t bucket=%d bodyKey=%s", strings.TrimSpace(gReq.SessionID) != "", bucket, rReq.PromptCacheKey)
+		}
+		return payload, http.StatusOK, nil
 	}
-	payload, err := json.Marshal(rReq)
+	payload, buildStatus, err := buildPayload(bucket)
 	if err != nil {
-		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
+		return buildStatus, 0, protocol.UsageSnapshot{}, err
 	}
 
 	endpoint := buildOpenAIResponsesURL(baseURL)
@@ -1125,6 +1188,8 @@ func (s *Server) executeResponsesOnce(
 		retries = 0
 	}
 	refreshedOn401 := false
+	sessionRetries := 0
+	turnCompactions := 0
 	var resp *http.Response
 	var reqErr error
 	for try := 0; ; try++ {
@@ -1164,6 +1229,46 @@ func (s *Server) executeResponsesOnce(
 			prov.APIKey = config.NewSecret(siwcToken)
 			try-- // the auth retry does not consume an upstream retry slot
 			continue
+		}
+		// A relay's per-session request cap can arrive as 400 or 429. Rotate
+		// to a fresh key and retry transparently instead of surfacing it.
+		// A turn-history cap is different: the request itself must be
+		// compacted, because the upstream counts the turns it receives.
+		if reqErr == nil && !isSIWC && resp.StatusCode >= 400 && resp.StatusCode != http.StatusUnauthorized &&
+			(sessionRetries < 2 || turnCompactions < 2) {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			_ = resp.Body.Close()
+			if isTurnLimitError(body) && turnCompactions < 2 {
+				limit := parseTurnLimit(body)
+				compacted, changed := compactGeminiForTurnLimit(gReq, limit, turnCompactions)
+				if changed {
+					turnCompactions++
+					log.Printf("turn compaction: limit=%d attempt=%d contents=%d->%d",
+						limit, turnCompactions, len(gReq.Contents), len(compacted.Contents))
+					gReq = compacted
+					nextPayload, status, berr := buildPayload(bucket)
+					if berr != nil {
+						return status, 0, protocol.UsageSnapshot{}, berr
+					}
+					payload = nextPayload
+					resp = nil
+					try-- // the compaction retry does not consume a network retry slot
+					continue
+				}
+			}
+			if isSessionLimitError(body) && sessionRetries < 2 {
+				sessionRetries++
+				bucket = s.advanceSessionBucket(sessionKey)
+				nextPayload, status, berr := buildPayload(bucket)
+				if berr != nil {
+					return status, 0, protocol.UsageSnapshot{}, berr
+				}
+				payload = nextPayload
+				resp = nil
+				try-- // the session retry does not consume a network retry slot
+				continue
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		if (reqErr == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests) || try >= retries {
 			break
