@@ -503,6 +503,65 @@ func TestCloudCodeGzipGenerationRequestSanitizedAndEncodingRemoved(t *testing.T)
 	}
 }
 
+func TestHandleUpstreamPassthroughStreamsOversizedBodyWithoutTruncation(t *testing.T) {
+	origLimit := passthroughBufferLimit
+	passthroughBufferLimit = 64
+	t.Cleanup(func() { passthroughBufferLimit = origLimit })
+
+	var received []byte
+	var gotContentLen int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		received, err = io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		gotContentLen = r.ContentLength
+		if !json.Valid(received) {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.cloudCode.overrideURL = upstream.URL
+
+	payload := []byte(`{"request":{"contents":[{"parts":[{"text":"` + strings.Repeat("a", 512) + `"}]}]}}`)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1internal:streamGenerateContent?alt=sse", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200 for oversized streaming passthrough, got %d: %s", resp.StatusCode, body)
+	}
+	if !bytes.Equal(received, payload) {
+		t.Fatalf("upstream received truncated or altered body: got %d bytes, want %d bytes", len(received), len(payload))
+	}
+	if gotContentLen != int64(len(payload)) {
+		t.Fatalf("expected Content-Length %d preserved, got %d", len(payload), gotContentLen)
+	}
+}
+
 func TestUnlockOrchestratorPlaceholderInjection(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Providers = []config.ProviderConfig{{

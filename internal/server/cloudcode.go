@@ -162,6 +162,17 @@ func isCloudCodeGenerationRequest(r *http.Request) bool {
 	return false
 }
 
+var (
+	// passthroughBufferLimit caps how much of an upstream passthrough request is
+	// buffered in memory for thought-signature sanitization and multi-upstream
+	// retry. Larger requests stream straight through to the primary upstream
+	// without truncation.
+	passthroughBufferLimit int64 = 256 << 20
+	// sanitizeMaxRequestBytes caps gzip decompression when checking for
+	// proxy-synthetic thought signatures. Oversized bodies fail open.
+	sanitizeMaxRequestBytes int64 = 256 << 20
+)
+
 // sanitizeCloudCodeRequestBody strips only signatures that this proxy itself
 // encoded. All parse/decompression failures fail open and preserve the input.
 func sanitizeCloudCodeRequestBody(raw []byte, contentEncoding string) (out []byte, strippedEncoding bool, modified bool) {
@@ -176,10 +187,9 @@ func sanitizeCloudCodeRequestBody(raw []byte, contentEncoding string) (out []byt
 		if err != nil {
 			return raw, false, false
 		}
-		const maxRequestBytes = 32 << 20
-		decoded, err = io.ReadAll(io.LimitReader(gz, maxRequestBytes+1))
+		decoded, err = io.ReadAll(io.LimitReader(gz, sanitizeMaxRequestBytes+1))
 		closeErr := gz.Close()
-		if err != nil || closeErr != nil || len(decoded) > maxRequestBytes {
+		if err != nil || closeErr != nil || int64(len(decoded)) > sanitizeMaxRequestBytes {
 			return raw, false, false
 		}
 	}
@@ -427,24 +437,32 @@ func (s *Server) proxyUpstreamAndMutateJSON(
 }
 
 func (s *Server) handleUpstreamPassthrough(w http.ResponseWriter, r *http.Request, upstreams []string, trackPreferred bool) {
-	reqBody, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	reqBody, err := io.ReadAll(io.LimitReader(r.Body, passthroughBufferLimit+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request"})
 		return
 	}
 
-	forwardRequest := r
-	if isCloudCodeGenerationRequest(r) {
-		var strippedEncoding bool
-		reqBody, strippedEncoding, _ = sanitizeCloudCodeRequestBody(reqBody, r.Header.Get("Content-Encoding"))
-		if strippedEncoding {
-			forwardRequest = r.Clone(r.Context())
-			forwardRequest.Header = r.Header.Clone()
-			forwardRequest.Header.Del("Content-Encoding")
+	var resp *http.Response
+	var usedUpstream string
+	if int64(len(reqBody)) > passthroughBufferLimit {
+		// Stream oversized passthrough payloads straight to the primary upstream
+		// so native requests are never silently truncated into invalid JSON.
+		streamBody := io.MultiReader(bytes.NewReader(reqBody), r.Body)
+		resp, usedUpstream, err = s.doUpstreamStreamRequest(r, upstreams, streamBody, true)
+	} else {
+		forwardRequest := r
+		if isCloudCodeGenerationRequest(r) {
+			var strippedEncoding bool
+			reqBody, strippedEncoding, _ = sanitizeCloudCodeRequestBody(reqBody, r.Header.Get("Content-Encoding"))
+			if strippedEncoding {
+				forwardRequest = r.Clone(r.Context())
+				forwardRequest.Header = r.Header.Clone()
+				forwardRequest.Header.Del("Content-Encoding")
+			}
 		}
+		resp, usedUpstream, err = s.doUpstreamRequest(forwardRequest, upstreams, reqBody, true)
 	}
-
-	resp, usedUpstream, err := s.doUpstreamRequest(forwardRequest, upstreams, reqBody, true)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream error: " + err.Error()})
 		return
@@ -474,6 +492,27 @@ func (s *Server) handleUpstreamPassthrough(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+}
+
+func (s *Server) doUpstreamStreamRequest(r *http.Request, upstreams []string, body io.Reader, preserveEncoding bool) (*http.Response, string, error) {
+	if len(upstreams) == 0 {
+		return nil, "", http.ErrNoLocation
+	}
+	base := upstreams[0]
+	targetURL := base + r.URL.RequestURI()
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, body)
+	if err != nil {
+		return nil, "", err
+	}
+	if r.ContentLength > 0 {
+		req.ContentLength = r.ContentLength
+	}
+	copyForwardHeaders(req.Header, r.Header, preserveEncoding)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	return resp, base, nil
 }
 
 func (s *Server) doUpstreamRequest(r *http.Request, upstreams []string, body []byte, preserveEncoding bool) (*http.Response, string, error) {
@@ -1843,4 +1882,3 @@ func readPossiblyGzipped(resp *http.Response) ([]byte, error) {
 	}
 	return b, nil
 }
-

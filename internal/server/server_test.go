@@ -950,6 +950,35 @@ func TestHandleGeminiProxyPassthroughRealGoogleKey(t *testing.T) {
 	}
 }
 
+func TestHandleGeminiProxyRejectsOversizedBodyWith413(t *testing.T) {
+	origLimit := geminiMaxRequestBytes
+	geminiMaxRequestBytes = 64
+	t.Cleanup(func() { geminiMaxRequestBytes = origLimit })
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	oversized := `{"contents":[{"role":"user","parts":[{"text":"` + strings.Repeat("x", 128) + `"}]}]}`
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1beta/models/gemini-4-hydrogen:generateContent", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "AIzaSyRealUserGoogleKey123")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST generateContent: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 413 for oversized request, got %d: %s", resp.StatusCode, raw)
+	}
+}
+
 func TestSubagentPassthroughDoesNotInterceptGoogleRequests(t *testing.T) {
 	var gotMu sync.Mutex
 	var gotURI, gotKey, gotAuth string
