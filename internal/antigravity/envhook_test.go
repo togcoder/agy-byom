@@ -301,7 +301,7 @@ func TestInstallDesktopHookIPv6AndFishSyntax(t *testing.T) {
 // line endings and an ASCII REM line; an LF file with a UTF-8 em dash makes
 // cmd.exe misparse the REM line.
 func TestWindowsLaunchScriptCRLFAndASCII(t *testing.T) {
-	script := windowsLaunchScript("http://127.0.0.1:24180")
+	script := windowsLaunchScript("http://127.0.0.1:24180", `C:\Users\test\AppData\Roaming\agy-byom\certs\ca-bundle.pem`)
 	if strings.Contains(script, "—") {
 		t.Fatalf("launch script contains a non-ASCII dash:\n%q", script)
 	}
@@ -314,8 +314,15 @@ func TestWindowsLaunchScriptCRLFAndASCII(t *testing.T) {
 	if !strings.Contains(script, `set "GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:24180"`) {
 		t.Fatalf("launch script missing base URL:\n%q", script)
 	}
+	if !strings.Contains(script, `if "%SSL_CERT_FILE%"=="" set "SSL_CERT_FILE=C:\Users\test\AppData\Roaming\agy-byom\certs\ca-bundle.pem"`) {
+		t.Fatalf("launch script missing SSL_CERT_FILE:\n%q", script)
+	}
 	if !strings.HasSuffix(script, ")\r\n") {
 		t.Fatalf("launch script should end with CRLF:\n%q", script)
+	}
+	noBundle := windowsLaunchScript("http://127.0.0.1:24180", "")
+	if strings.Contains(noBundle, "SSL_CERT_FILE") {
+		t.Fatalf("launch script should omit SSL_CERT_FILE when bundlePath is empty:\n%q", noBundle)
 	}
 	// Antigravity IDE 2.10 installs to Programs\Antigravity IDE; the Desktop
 	// App keeps priority when both are installed.

@@ -183,7 +183,7 @@ func cmdServe(args []string) error {
 	srv := server.New(store, tel)
 
 	addr := srv.ListenAddr()
-	tlsCfg, _, tlsErr := server.LoadDualTLSConfig(filepath.Dir(store.Path()))
+	tlsCfg, certPaths, tlsErr := server.LoadDualTLSConfig(filepath.Dir(store.Path()))
 	if tlsErr != nil {
 		fmt.Fprintf(os.Stderr, "! Warning: local TLS setup skipped (%v); HTTP-only mode\n", tlsErr)
 	}
@@ -197,7 +197,7 @@ func cmdServe(args []string) error {
 	// Windows: Antigravity has no shell hook to check the gateway at launch,
 	// so the gateway itself puts its URL in the user environment while it
 	// runs and takes it out on a clean stop.
-	releaseUserEnv, envErr := antigravity.ClaimWindowsUserEnv(cfg)
+	releaseUserEnv, envErr := antigravity.ClaimWindowsUserEnvWithBundle(cfg, certPaths.BundlePath)
 	if envErr != nil {
 		fmt.Fprintf(os.Stderr, "! Warning: could not update the Windows user environment: %v\n", envErr)
 	}

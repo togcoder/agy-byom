@@ -102,6 +102,27 @@ func TestEnsureLocalCertsCreatesValidChainAndBundle(t *testing.T) {
 	}
 }
 
+func TestReadSystemCABundleSkipsExcludedPathAndUsesWindowsFallback(t *testing.T) {
+	dir := t.TempDir()
+	exclude := filepath.Join(dir, "ca-bundle.pem")
+	if err := os.WriteFile(exclude, []byte("self"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Setenv("SSL_CERT_FILE", strings.ToUpper(exclude))
+		oldRead := readWindowsSystemCABundle
+		t.Cleanup(func() { readWindowsSystemCABundle = oldRead })
+		readWindowsSystemCABundle = func() []byte { return []byte("# win-roots\n") }
+
+		got := readSystemCABundle(exclude)
+		if string(got) != "# win-roots\n" {
+			t.Fatalf("expected Windows fallback roots when SSL_CERT_FILE matches excludePath case-insensitively, got %q", got)
+		}
+	} else if !sameBundlePath(exclude, filepath.Join(dir, ".", "ca-bundle.pem")) {
+		t.Fatalf("sameBundlePath should match cleaned paths")
+	}
+}
+
 func TestInstallDesktopHookExportsAndScrubsSSLCertFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX env.sh test")

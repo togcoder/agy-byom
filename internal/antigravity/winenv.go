@@ -43,7 +43,11 @@ import (
 
 // winEnvOwnerVar records the gateway URL agy-byom wrote, so a later port
 // change or uninstall only touches values agy-byom set itself.
-const winEnvOwnerVar = "AGY_BYOM_USER_ENV"
+const (
+	winEnvOwnerVar        = "AGY_BYOM_USER_ENV"
+	winEnvSSLCertVar      = "SSL_CERT_FILE"
+	winEnvSSLCertOwnerVar = "AGY_BYOM_USER_SSL_CERT_FILE"
+)
 
 var winEnvURLVars = []string{"CLOUD_CODE_URL", "GOOGLE_GEMINI_BASE_URL", "AICODE_ENDPOINT_URL"}
 
@@ -59,13 +63,18 @@ type winEnvChange struct {
 }
 
 func winEnvNames() []string {
-	return append(append(append([]string{}, winEnvURLVars...), winEnvKeyVars...), winEnvOwnerVar)
+	names := append(append([]string{}, winEnvURLVars...), winEnvKeyVars...)
+	return append(names, winEnvOwnerVar, winEnvSSLCertVar, winEnvSSLCertOwnerVar)
 }
 
 // planWinEnvInstall returns the changes that point the user environment at
 // base, and the variables left alone because the user set them to something
 // else (in the user or the machine environment).
 func planWinEnvInstall(user, machine map[string]string, base string) (changes []winEnvChange, kept []string) {
+	return planWinEnvInstallWithBundle(user, machine, base, "")
+}
+
+func planWinEnvInstallWithBundle(user, machine map[string]string, base, bundlePath string) (changes []winEnvChange, kept []string) {
 	owned := user[winEnvOwnerVar]
 	ours := false
 	for _, n := range winEnvURLVars {
@@ -94,11 +103,32 @@ func planWinEnvInstall(user, machine map[string]string, base string) (changes []
 	if ours && owned != base {
 		changes = append(changes, winEnvChange{winEnvOwnerVar, base})
 	}
+	if bundlePath != "" {
+		curCert := user[winEnvSSLCertVar]
+		ownedCert := user[winEnvSSLCertOwnerVar]
+		certOurs := false
+		switch {
+		case curCert == bundlePath:
+			certOurs = true
+		case curCert == "" && machine[winEnvSSLCertVar] == "", curCert != "" && curCert == ownedCert:
+			changes = append(changes, winEnvChange{winEnvSSLCertVar, bundlePath})
+			certOurs = true
+		default:
+			kept = append(kept, winEnvSSLCertVar)
+		}
+		if certOurs && ownedCert != bundlePath {
+			changes = append(changes, winEnvChange{winEnvSSLCertOwnerVar, bundlePath})
+		}
+	}
 	return changes, kept
 }
 
 // planWinEnvRemove returns the changes that take out what agy-byom wrote.
 func planWinEnvRemove(user map[string]string, base string) []winEnvChange {
+	return planWinEnvRemoveWithBundle(user, base, "")
+}
+
+func planWinEnvRemoveWithBundle(user map[string]string, base, bundlePath string) []winEnvChange {
 	owned := user[winEnvOwnerVar]
 	var changes []winEnvChange
 	for _, n := range winEnvURLVars {
@@ -111,6 +141,13 @@ func planWinEnvRemove(user map[string]string, base string) []winEnvChange {
 	}
 	if owned != "" {
 		changes = append(changes, winEnvChange{Name: winEnvOwnerVar})
+	}
+	ownedCert := user[winEnvSSLCertOwnerVar]
+	if curCert := user[winEnvSSLCertVar]; curCert != "" && ((bundlePath != "" && curCert == bundlePath) || (ownedCert != "" && curCert == ownedCert)) {
+		changes = append(changes, winEnvChange{Name: winEnvSSLCertVar})
+	}
+	if ownedCert != "" {
+		changes = append(changes, winEnvChange{Name: winEnvSSLCertOwnerVar})
 	}
 	return changes
 }
@@ -165,7 +202,7 @@ func writeWinEnvPowerShell(changes []winEnvChange) error {
 // syncWindowsUserEnv points the user environment at base (install=true) or
 // takes out what agy-byom wrote. It returns the variables kept because the
 // user had set them, and writes nothing when no change is needed.
-func syncWindowsUserEnv(base string, install bool) (kept []string, err error) {
+func syncWindowsUserEnv(base, bundlePath string, install bool) (kept []string, err error) {
 	if os.Getenv("AGY_BYOM_NO_USER_ENV") == "1" {
 		install = false
 	}
@@ -176,9 +213,9 @@ func syncWindowsUserEnv(base string, install bool) (kept []string, err error) {
 	var changes []winEnvChange
 	if install {
 		machine, _ := readWinEnv(true, winEnvNames())
-		changes, kept = planWinEnvInstall(user, machine, base)
+		changes, kept = planWinEnvInstallWithBundle(user, machine, base, bundlePath)
 	} else {
-		changes = planWinEnvRemove(user, base)
+		changes = planWinEnvRemoveWithBundle(user, base, bundlePath)
 	}
 	if len(changes) == 0 {
 		return kept, nil
@@ -213,13 +250,19 @@ var gatewayAnswers = func(base string) bool {
 // shutdown that takes it out again, so Antigravity started while the gateway
 // is stopped uses Google directly. Elsewhere it does nothing.
 func ClaimWindowsUserEnv(cfg config.Config) (release func(), err error) {
+	return ClaimWindowsUserEnvWithBundle(cfg, "")
+}
+
+// ClaimWindowsUserEnvWithBundle is like ClaimWindowsUserEnv and also sets
+// SSL_CERT_FILE to bundlePath when non-empty so gRPC clients trust local TLS.
+func ClaimWindowsUserEnvWithBundle(cfg config.Config, bundlePath string) (release func(), err error) {
 	if runtime.GOOS != "windows" {
 		return func() {}, nil
 	}
-	return claimWinEnv(cfg)
+	return claimWinEnv(cfg, bundlePath)
 }
 
-func claimWinEnv(cfg config.Config) (func(), error) {
-	_, err := syncWindowsUserEnv(EndpointBase(cfg), true)
-	return func() { _, _ = syncWindowsUserEnv("", false) }, err
+func claimWinEnv(cfg config.Config, bundlePath string) (func(), error) {
+	_, err := syncWindowsUserEnv(EndpointBase(cfg), bundlePath, true)
+	return func() { _, _ = syncWindowsUserEnv("", bundlePath, false) }, err
 }

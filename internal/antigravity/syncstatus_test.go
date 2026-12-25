@@ -304,6 +304,10 @@ func TestCustomModelsFileStatusNoteDoesNotLeakTheFile(t *testing.T) {
 func TestIdleSyncStatusWithExistingIDESettingsIsNotActive(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(home, "agy-byom-config"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	ideSettings := filepath.Join(home, ".config", "Antigravity IDE", "User", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(ideSettings), 0o700); err != nil {

@@ -20,6 +20,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"testing"
 	"time"
 )
 
@@ -231,19 +233,51 @@ func leafValid(certPath, keyPath string, caCert *x509.Certificate) bool {
 	return err == nil
 }
 
+func sameBundlePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+var readWindowsSystemCABundle = defaultReadWindowsSystemCABundle
+
+// defaultReadWindowsSystemCABundle exports non-expired root CA certificates
+// from the Windows LocalMachine and CurrentUser Root stores (deduplicated by
+// thumbprint) as UTF-8 PEM bytes without BOM. It is read-only and never
+// modifies the Windows trust store.
+func defaultReadWindowsSystemCABundle() []byte {
+	if runtime.GOOS != "windows" || testing.Testing() {
+		return nil
+	}
+	const script = `$ErrorActionPreference='Stop'; $seen=[System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase); $now=Get-Date; $out=[System.Text.StringBuilder]::new(); foreach($loc in 'LocalMachine','CurrentUser'){ $s=New-Object System.Security.Cryptography.X509Certificates.X509Store('Root',$loc); $s.Open('ReadOnly'); try{ foreach($c in $s.Certificates){ if($c.NotAfter -gt $now -and $seen.Add($c.Thumbprint)){ $b=[Convert]::ToBase64String($c.RawData,'InsertLineBreaks'); [void]$out.AppendLine('-----BEGIN CERTIFICATE-----'); [void]$out.AppendLine($b); [void]$out.AppendLine('-----END CERTIFICATE-----') } } }finally{ $s.Close() } }; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::Write($out.ToString())`
+	out, err := runHiddenCmd("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		return nil
+	}
+	return bytes.TrimPrefix(out, []byte{0xEF, 0xBB, 0xBF})
+}
+
 func readSystemCABundle(excludePath string) []byte {
 	var candidates []string
-	if envPath := os.Getenv("SSL_CERT_FILE"); envPath != "" && envPath != excludePath {
+	if envPath := os.Getenv("SSL_CERT_FILE"); envPath != "" && !sameBundlePath(envPath, excludePath) {
 		candidates = append(candidates, envPath)
 	}
 	candidates = append(candidates, systemCABundleCandidates...)
 	for _, p := range candidates {
-		if p == "" || p == excludePath {
+		if p == "" || sameBundlePath(p, excludePath) {
 			continue
 		}
 		if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
 			return raw
 		}
+	}
+	if runtime.GOOS == "windows" {
+		return readWindowsSystemCABundle()
 	}
 	return nil
 }
