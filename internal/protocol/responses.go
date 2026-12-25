@@ -15,6 +15,7 @@ const responsesSignaturePrefix = "agy-openai-reasoning-v1:"
 
 // ResponsesRequest models an OpenAI Responses API (/v1/responses) request.
 type ResponsesRequest struct {
+	ServiceTier       string              `json:"service_tier,omitempty"`
 	Model             string              `json:"model"`
 	Instructions      string              `json:"instructions,omitempty"`
 	Input             []any               `json:"input"`
@@ -71,6 +72,7 @@ type ResponsesFunctionOutputItem struct {
 }
 
 type ResponsesObject struct {
+	ServiceTier       string                   `json:"service_tier,omitempty"`
 	ID                string                   `json:"id"`
 	Model             string                   `json:"model"`
 	Status            string                   `json:"status"`
@@ -1029,6 +1031,7 @@ func extractResponsesUsage(resp *ResponsesObject) UsageSnapshot {
 		return u
 	}
 	u.ResponseID = resp.ID
+	u.ActualTier = strings.TrimSpace(resp.ServiceTier)
 	u.StopReason = resp.Status
 	if resp.Usage != nil {
 		u.InputTokens = max(0, resp.Usage.InputTokens)

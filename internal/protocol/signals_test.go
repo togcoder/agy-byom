@@ -324,3 +324,35 @@ func TestExtractRequestSignalsGuardsMainAntigravityAndTurn1Quotes(t *testing.T) 
 		t.Fatalf("single-turn subagent with tool response got %q, want self", got)
 	}
 }
+
+func TestExtractRequestSignalsSubagentsWithAntigravityHeader(t *testing.T) {
+	prefix := "You are Antigravity, a powerful agentic AI coding assistant.\n"
+	tests := []struct {
+		name   string
+		system string
+		user   string
+		tools  []string
+		want   string
+	}{
+		{name: "browser identity", system: prefix + "You are a browser subagent navigating a page.", want: "browser"},
+		{name: "browser tool", system: prefix, tools: []string{"webview_browser"}, want: "browser"},
+		{name: "image-generator identity", system: prefix + "You are the image-generator subagent.", want: "image-generator"},
+		{name: "research identity", system: prefix + "You are a research subagent. Gather evidence.", want: "research"},
+		{name: "swarm tag", system: prefix + "<swarm_worker>assigned task</swarm_worker>", want: "swarm"},
+		{name: "run-workflow identity", system: prefix + "You are a workflow agent handling a task.", want: "run-workflow"},
+		{name: "boost tag", system: prefix + "<boost>Deep review instructions</boost>", want: "boost"},
+		{name: "boost deepcoder identity", system: prefix + "You are DeepCoder, an improvement worker.", want: "boost"},
+		{name: "teamwork identity", system: prefix + "You are a teamwork worker coordinating repository tasks.", want: "teamwork"},
+		{name: "teamwork dispatched in system", system: prefix + "You are dispatched by an agent, not the user.", want: "teamwork"},
+		{name: "teamwork reminder beats self", system: prefix + "<subagent_reminder>Child agent.</subagent_reminder>\nContinue from .agents/teamwork/run-1/.", want: "teamwork"},
+		{name: "plain reminder stays self", system: prefix + "<subagent_reminder>You are a child agent.</subagent_reminder>", want: "self"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ExtractRequestSignals(requestForSubagentSignals(tt.system, tt.user, tt.tools...)).SubagentMode
+			if got != tt.want {
+				t.Fatalf("SubagentMode = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

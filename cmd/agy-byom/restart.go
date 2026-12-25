@@ -18,9 +18,9 @@ import (
 
 // A running Antigravity App only reads the shell hook (CLOUD_CODE_URL) when it
 // starts, so freshly synced models stay invisible until it is restarted.
-// restart-antigravity quits it gracefully, reopens it and waits for proof that
-// it asked the gateway for the catalog again. It never kills with SIGKILL and
-// never restarts without consent.
+// restart-antigravity quits it gracefully, reopens every instance that was
+// closed and waits for proof that it asked the gateway for the catalog again.
+// It never kills with SIGKILL and never restarts without consent.
 
 // appInstance is the main process of a running Antigravity App or IDE.
 type appInstance struct {
@@ -77,18 +77,33 @@ type restartOptions struct {
 }
 
 type restartHost struct {
-	Find      func() ([]appInstance, error)
-	Quit      func(appInstance) error
-	Ancestors func() []int // pids of this process's parents, where readable
-	Strays    func() []int // App language_servers that outlive the main process
+	// Find lists the App instances that are running right now. An error means
+	// the state is unknown: it is not "nothing is running".
+	Find func() ([]appInstance, error)
+	// Quit asks one instance to close, as politely as the platform allows.
+	Quit func(appInstance) error
+	// Ancestors returns the pids of this process's parents, where readable.
+	Ancestors func() []int
+	// Strays lists the processes of the closed instances that are still
+	// running and hold the old environment.
+	Strays func() []int
+	// KillStray stops one of those processes.
 	KillStray func(int) error
-	// Remaining counts every process of the App family still alive, helpers
-	// included. Electron lets only one copy run: a copy started while the old
-	// one is still closing hands over to it and exits at once.
+	// Remaining counts the captured processes of the closed instances that are
+	// still alive. Electron lets only one copy run: a copy started while the
+	// old one is still closing hands over to it and exits at once.
 	Remaining func() int
 	// Launch starts the App. The returned func reports whether that process
 	// has already exited; nil means the platform cannot tell.
 	Launch func(appInstance, []string) (func() bool, error)
+	// LaunchAll reopens every instance that was closed, not only the first
+	// one. Only Linux enables it: macOS and Windows run a single App.
+	LaunchAll bool
+	// WaitClosed waits until the given instances have stopped and reports
+	// which of them are confirmed closed. A platform that can match a process
+	// by identity implements it; when it is nil the caller falls back to
+	// asking the platform for the running instances again.
+	WaitClosed func(insts []appInstance, timeout time.Duration) (closed, still []appInstance, err error)
 	// WaitCatalog waits until the App or IDE (not the CLI) asks the gateway for
 	// models at or after since. ok=false means it could not be confirmed.
 	WaitCatalog func(since time.Time, timeout time.Duration) (appFetch, bool)
@@ -100,15 +115,18 @@ type restartResult int
 
 const (
 	restartNotRunning restartResult = iota
-	restartSkipped                  // running, but nobody could be asked
+	restartSkipped
 	restartDeclined
 	restartQuitFailed
 	restartLaunchFailed
 	restartDone      // reopened and the catalog request was seen
 	restartUnchecked // reopened, catalog request not seen in time
+	restartFindFailed
 )
 
-func (r restartResult) failed() bool { return r == restartQuitFailed || r == restartLaunchFailed }
+func (r restartResult) failed() bool {
+	return r == restartQuitFailed || r == restartLaunchFailed || r == restartFindFailed
+}
 
 func runRestart(h restartHost, o restartOptions, in io.Reader, out io.Writer) restartResult {
 	if o.QuitTimeout == 0 {
@@ -119,7 +137,10 @@ func runRestart(h restartHost, o restartOptions, in io.Reader, out io.Writer) re
 	}
 	insts, err := h.Find()
 	if err != nil {
-		fmt.Fprintf(out, "! could not list running Antigravity processes: %v\n", err)
+		// A failed listing says nothing about whether Antigravity runs: it
+		// must not be reported as "not running".
+		fmt.Fprintf(out, "✗ could not list the running Antigravity processes: %v\n", err)
+		return restartFindFailed
 	}
 	if len(insts) == 0 {
 		fmt.Fprintln(out, "Antigravity is not running, so there is nothing to restart. Open it and your models will load.")
@@ -164,16 +185,35 @@ func runRestart(h restartHost, o restartOptions, in io.Reader, out io.Writer) re
 	}
 
 	fmt.Fprintln(out, "==> Quitting Antigravity (a normal close, nothing is force-killed)...")
+	// Every instance is asked to close: one that refuses must not keep the
+	// others from being closed.
+	var asked []appInstance
+	quitFailed := 0
 	for _, inst := range insts {
 		if err := h.Quit(inst); err != nil {
-			fmt.Fprintf(out, "✗ could not ask pid %d to quit: %v\n", inst.PID, err)
-			return restartQuitFailed
+			fmt.Fprintf(out, "! could not ask pid %d to quit: %v\n", inst.PID, err)
+			quitFailed++
+			continue
 		}
+		asked = append(asked, inst)
 	}
-	if !waitGone(h, o.QuitTimeout) {
+
+	// Wait until the closed instances are really gone. Only the confirmed
+	// closed ones are reopened: a process that is still alive must not get a
+	// second copy, and one whose state is unknown must not be started at all.
+	closed, still, err := h.waitClosed(asked, o.QuitTimeout)
+	if err != nil {
+		fmt.Fprintf(out, "✗ could not confirm that Antigravity closed: %v\n", err)
+		return restartQuitFailed
+	}
+	if len(closed) == 0 {
 		fmt.Fprintln(out, "✗ Antigravity did not close in time (it may be showing a save prompt). Close it yourself, then run `agy-byom restart-antigravity` again.")
 		return restartQuitFailed
 	}
+	for _, inst := range still {
+		fmt.Fprintf(out, "! pid %d is still running, so it is not reopened and keeps its old environment.\n", inst.PID)
+	}
+
 	// Language servers left behind keep the old environment; clear them out
 	// so the reopened App starts a fresh one.
 	if h.Strays != nil {
@@ -205,58 +245,126 @@ func runRestart(h restartHost, o restartOptions, in io.Reader, out io.Writer) re
 	env := agyChildEnv(o.Base, o.Bundle)
 	since := h.Now()
 	fmt.Fprintln(out, "==> Reopening Antigravity...")
-	// Reopen the first instance found; one App is what people run, and a second
-	// window of the same App belongs to it.
-	for attempt := 1; ; attempt++ {
-		exited, err := h.Launch(insts[0], env)
-		if err != nil {
-			fmt.Fprintf(out, "✗ could not reopen Antigravity: %v\n  Open it yourself from the launcher.\n", err)
-			return restartLaunchFailed
-		}
-		if exited == nil {
-			break
-		}
-		h.Sleep(5 * time.Second)
-		if !exited() {
-			break
-		}
-		if attempt == 2 {
-			fmt.Fprintln(out, "✗ Antigravity closed right after reopening, twice. Open it yourself from the launcher; your models are already synced.")
-			if o.LaunchLog != "" {
-				fmt.Fprintf(out, "  Its output is in %s\n", o.LaunchLog)
-			}
-			return restartLaunchFailed
-		}
-		fmt.Fprintln(out, "! Antigravity closed right after reopening; trying once more...")
-		h.Sleep(3 * time.Second)
-		since = h.Now()
+	// Every closed instance is reopened with its own executable and
+	// arguments; one that fails must not keep the others closed.
+	targets := closed
+	if !h.LaunchAll && len(targets) > 1 {
+		targets = targets[:1]
 	}
+	launchFailed := 0
+	for _, inst := range targets {
+		if err := h.launchInstance(inst, env, out, o, &since); err != nil {
+			launchFailed++
+		}
+	}
+	if launchFailed > 0 {
+		fmt.Fprintf(out, "✗ %d Antigravity instance(s) could not be reopened.\n", launchFailed)
+		return restartLaunchFailed
+	}
+	if quitFailed > 0 {
+		fmt.Fprintf(out, "! %d Antigravity instance(s) could not be closed and were left alone.\n", quitFailed)
+	}
+
 	fmt.Fprintln(out, "==> Waiting for it to ask the gateway for models...")
 	f, ok := h.WaitCatalog(since, o.WaitTimeout)
 	if !ok {
 		fmt.Fprintln(out, "! Antigravity was reopened, but a model request has not reached the gateway yet. Give it a minute, then run `agy-byom verify`.")
+		if quitFailed > 0 {
+			return restartQuitFailed
+		}
 		return restartUnchecked
 	}
+	if len(targets) > 1 {
+		// The gateway records every request, so one of them proves that the
+		// gateway answered - not that every instance received the models.
+		fmt.Fprintf(out, "✓ Antigravity reopened (%d instances) and the gateway logged a model request (%d BYOM entries added). The request proves that the gateway answered, not that every instance received the models.\n", len(targets), f.InjectedModels)
+		if quitFailed > 0 {
+			return restartQuitFailed
+		}
+		return restartDone
+	}
 	fmt.Fprintf(out, "✓ Antigravity reopened and loaded the catalog from the gateway (%d BYOM entries added).\n", f.InjectedModels)
+	if quitFailed > 0 {
+		return restartQuitFailed
+	}
 	return restartDone
 }
 
-func waitGone(h restartHost, timeout time.Duration) bool {
+// launchInstance starts one App and waits long enough to notice that it
+// exited right away: Electron lets only one copy run, so a copy started while
+// the old one is still closing hands over to it and exits at once.
+func (h restartHost) launchInstance(inst appInstance, env []string, out io.Writer, o restartOptions, since *time.Time) error {
+	for attempt := 1; ; attempt++ {
+		exited, err := h.Launch(inst, env)
+		if err != nil {
+			fmt.Fprintf(out, "✗ could not reopen Antigravity (pid %d): %v\n  Open it yourself from the launcher.\n", inst.PID, err)
+			return err
+		}
+		if exited == nil {
+			return nil
+		}
+		h.Sleep(5 * time.Second)
+		if !exited() {
+			return nil
+		}
+		if attempt == 2 {
+			fmt.Fprintf(out, "✗ Antigravity (pid %d) closed right after reopening, twice. Open it yourself from the launcher; your models are already synced.\n", inst.PID)
+			if o.LaunchLog != "" {
+				fmt.Fprintf(out, "  Its output is in %s\n", o.LaunchLog)
+			}
+			return errors.New("the App closed right after reopening")
+		}
+		fmt.Fprintf(out, "! Antigravity (pid %d) closed right after reopening; trying once more...\n", inst.PID)
+		h.Sleep(3 * time.Second)
+		*since = h.Now()
+	}
+}
+
+// waitClosed waits until the given instances have stopped and reports which of
+// them are confirmed closed. It never treats a failed listing as "closed".
+func (h restartHost) waitClosed(insts []appInstance, timeout time.Duration) (closed, still []appInstance, err error) {
+	if len(insts) == 0 {
+		return nil, nil, nil
+	}
+	if h.WaitClosed != nil {
+		return h.WaitClosed(insts, timeout)
+	}
+	// The platform cannot match a process by identity, so the running
+	// instances are asked for again until they are gone.
 	deadline := h.Now().Add(timeout)
+	pending := append([]appInstance(nil), insts...)
 	for {
-		insts, _ := h.Find()
-		if len(insts) == 0 {
-			return true
+		running, ferr := h.Find()
+		if ferr != nil {
+			// The state is unknown for the remaining instances; preserve any
+			// instances already confirmed closed.
+			return closed, pending, ferr
+		}
+		alive := map[int]bool{}
+		for _, r := range running {
+			alive[r.PID] = true
+		}
+		var left []appInstance
+		for _, inst := range pending {
+			if alive[inst.PID] {
+				left = append(left, inst)
+			} else {
+				closed = append(closed, inst)
+			}
+		}
+		pending = left
+		if len(pending) == 0 {
+			return closed, nil, nil
 		}
 		if !h.Now().Before(deadline) {
-			return false
+			return closed, pending, nil
 		}
 		h.Sleep(500 * time.Millisecond)
 	}
 }
 
-// waitForCatalogFetch polls the gateway's catalog log for an App/IDE request
-// made after since.
+// waitForCatalogFetch polls the gateway's catalog log for an App or IDE
+// request made after since.
 func waitForCatalogFetch(base string) func(time.Time, time.Duration) (appFetch, bool) {
 	return func(since time.Time, timeout time.Duration) (appFetch, bool) {
 		deadline := time.Now().Add(timeout)

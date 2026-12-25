@@ -461,26 +461,6 @@ func sameExecutablePath(a, b string) bool {
 	return absA == absB
 }
 
-func hasJSONFlag(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if a == "--json" || a == "-json" || strings.HasPrefix(a, "--json=true") {
-			return true
-		}
-	}
-	return false
-}
-
-func updateCLIError(jsonOut bool, err error) error {
-	if jsonOut {
-		printCLIErrorJSON(err.Error())
-		return errSilent
-	}
-	return err
-}
-
 func printJSONIndent(v any) {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	fmt.Println(string(b))

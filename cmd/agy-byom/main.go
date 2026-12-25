@@ -85,11 +85,13 @@ func main() {
 	case "install":
 		err = cmdInstall(args)
 	case "uninstall":
-		err = cmdUninstall(args)
+		err = cmdUninstall(args, defaultUninstallDeps())
 	case "install-plugin":
 		err = cmdInstallPlugin(args)
 	case "agy":
 		err = cmdLaunchAgy(args)
+	case "env":
+		err = cmdEnv(args)
 	case "verify":
 		err = cmdVerify(args)
 	case "fix":
@@ -134,6 +136,7 @@ Usage:
   agy-byom test-tools --provider <id> [--model id]   Verify tool-calling compatibility for a provider model
   agy-byom chatgpt <login|import-codex|status|models|pool|enable|disable|reset-cooldown|use|logout>  Manage ChatGPT accounts, pool & models
   agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
+  agy-byom env [--shell sh|fish|powershell] [--json] Print shell exports for plain agy (no GEMINI_API_KEY)
   agy-byom sync-antigravity [--remove] [--unlock-orchestrator] [--vscode]  Sync models; optionally enable BYOM Orchestrator mode / VS Code extension routing
   agy-byom status [--json]                                      Show live gateway status & metrics (JSON)
   agy-byom check-update [--json]                                Check GitHub Releases for a newer version (no gateway needed)
@@ -385,35 +388,42 @@ func saveUnlockOrchestratorSetting(store *config.Store, enabled bool) error {
 }
 
 func cmdStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON status")
-	_ = fs.Parse(args)
+	if stop, err := parseDiagnosticFlags(fs, args); stop {
+		if errors.Is(err, flag.ErrHelp) {
+			printFlagSetUsage(fs)
+			return nil
+		}
+		return diagnosticFlagError(hasJSONFlag(args), "status", err)
+	}
 
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
-		return err
+		return updateCLIError(*jsonOut, err)
 	}
 	base := antigravity.EndpointBase(store.Get())
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(base + "/api/v1/overview")
 	if err != nil {
-		if *jsonOut {
-			printCLIErrorJSON(fmt.Sprintf("gateway offline at %s (start with `agy-byom serve`): %v", base, err))
-			return errSilent
-		}
-		return fmt.Errorf("gateway offline at %s (start with `agy-byom serve`): %w", base, err)
+		return updateCLIError(*jsonOut, fmt.Errorf("gateway offline at %s (start with `agy-byom serve`): %w", base, err))
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return updateCLIError(*jsonOut, fmt.Errorf("the gateway at %s answered HTTP %d for /api/v1/overview", base, resp.StatusCode))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return updateCLIError(*jsonOut, fmt.Errorf("the answer of the gateway at %s could not be read: %w", base, err))
+	}
 
 	var ov map[string]any
 	if err := json.Unmarshal(body, &ov); err != nil {
-		if *jsonOut {
-			printCLIErrorJSON(fmt.Sprintf("gateway at %s returned an unreadable status: %v", base, err))
-			return errSilent
-		}
-		return err
+		return updateCLIError(*jsonOut, fmt.Errorf("the gateway at %s returned an unreadable status: %w", base, err))
+	}
+	if ov == nil {
+		return updateCLIError(*jsonOut, fmt.Errorf("the gateway at %s returned a status that is not a JSON object", base))
 	}
 	pretty, _ := json.MarshalIndent(map[string]any{
 		"endpoint":    ov["endpoint"],
@@ -479,12 +489,12 @@ func cmdCheckUpdate(args []string) error {
 	// read the vault.
 	_ = fs.String("config", "", "Path to config.json vault (accepted for parity; unused)")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
-	if err := fs.Parse(args); err != nil {
+	if stop, err := parseDiagnosticFlags(fs, args); stop {
 		if errors.Is(err, flag.ErrHelp) {
 			printCheckUpdateUsage()
 			return nil
 		}
-		return err
+		return diagnosticFlagError(hasJSONFlag(args), "check-update", err)
 	}
 	if fs.NArg() > 0 && fs.Arg(0) == "help" {
 		printCheckUpdateUsage()
@@ -495,11 +505,7 @@ func cmdCheckUpdate(args []string) error {
 	defer cancel()
 	info := version.CheckLatest(ctx, nil, updateCheckAPIURL, version.Version)
 	if info.Error != "" {
-		if *jsonOut {
-			printCLIErrorJSON(info.Error)
-			return errSilent
-		}
-		return fmt.Errorf("%s", info.Error)
+		return updateCLIError(*jsonOut, fmt.Errorf("%s", info.Error))
 	}
 	if *jsonOut {
 		b, _ := json.MarshalIndent(info, "", "  ")
@@ -534,13 +540,30 @@ Environment:
 }
 
 func cmdDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON diagnostics")
 	noPicker := fs.Bool("no-picker", false, "Skip running `agy models` to check the model picker")
 	fixFirst := fs.Bool("fix", false, "Repair what is safe to repair (like `agy-byom fix`) before diagnosing")
-	_ = fs.Parse(args)
-	if *fixFirst && !*jsonOut {
+	if stop, err := parseDiagnosticFlags(fs, args); stop {
+		if errors.Is(err, flag.ErrHelp) {
+			// The user asked for the help: print it and stop, like the
+			// flag package did with flag.ExitOnError.
+			printFlagSetUsage(fs)
+			return nil
+		}
+		// A parse error is one failure: under --json exactly one JSON
+		// error object, in human mode the plain message.
+		return diagnosticFlagError(hasJSONFlag(args), "doctor", err)
+	}
+	// The repair and the diagnostics are two commands. Under --json they
+	// cannot be combined: the repair has its own JSON output. The
+	// combination is refused here, before any vault read, any network
+	// call and any repair.
+	if *fixFirst && *jsonOut {
+		return updateCLIError(true, errors.New("doctor --fix --json is not supported: run `agy-byom fix --json` and then `agy-byom doctor --json`"))
+	}
+	if *fixFirst {
 		if err := cmdFix([]string{"--config", *cfgPath}); err != nil && !errors.Is(err, errSilent) {
 			return err
 		}
@@ -549,7 +572,7 @@ func cmdDoctor(args []string) error {
 
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
-		return err
+		return updateCLIError(*jsonOut, err)
 	}
 	cfg := store.Get()
 	base := antigravity.EndpointBase(cfg)
@@ -607,30 +630,38 @@ func cmdDoctor(args []string) error {
 	// The live gateway caches the release check; surface it so a pending
 	// update is visible in doctor too. A missing or unreachable gateway is
 	// never fatal here.
-	gatewayUpdate, hasGatewayUpdate := doctorGatewayUpdate(base, gatewayOnline)
+	gatewayOverview, hasGatewayOverview := doctorGatewayOverview(base, gatewayOnline)
+	gatewayUpdate, hasGatewayUpdate := doctorGatewayUpdate(gatewayOverview, hasGatewayOverview)
+	gatewayConfigPath, configPathMismatch := doctorConfigPathWarning(store.Path(), gatewayOverview, hasGatewayOverview)
 
 	critical := valErr != nil || !gatewayOnline || probeFailures > 0
 
+	warnings := append([]string{}, dangling...)
+	if configPathMismatch != "" {
+		warnings = append(warnings, configPathMismatch)
+	}
+
 	if *jsonOut {
 		out := map[string]any{
-			"version":         version.Version,
-			"build":           version.CurrentBuildInfo(),
-			"configPath":      store.Path(),
-			"configExists":    store.Exists(),
-			"providers":       len(cfg.Providers),
-			"validationOk":    valErr == nil,
-			"antigravity":     st,
-			"plugin":          plugin,
-			"chatgptAccounts": chatgptAccounts,
-			"trustStore":      trust,
-			"launchd":         launchd,
-			"gatewayOnline":   gatewayOnline,
-			"endpoint":        base,
-			"probes":          probes,
-			"picker":          picker,
-			"app":             appCheck,
-			"warnings":        dangling,
-			"ok":              !critical,
+			"version":           version.Version,
+			"build":             version.CurrentBuildInfo(),
+			"configPath":        store.Path(),
+			"configExists":      store.Exists(),
+			"providers":         len(cfg.Providers),
+			"validationOk":      valErr == nil,
+			"antigravity":       st,
+			"plugin":            plugin,
+			"chatgptAccounts":   chatgptAccounts,
+			"trustStore":        trust,
+			"launchd":           launchd,
+			"gatewayOnline":     gatewayOnline,
+			"gatewayConfigPath": gatewayConfigPath,
+			"endpoint":          base,
+			"probes":            probes,
+			"picker":            picker,
+			"app":               appCheck,
+			"warnings":          warnings,
+			"ok":                !critical,
 		}
 		if hasGatewayUpdate {
 			out["update"] = gatewayUpdate
@@ -650,12 +681,17 @@ func cmdDoctor(args []string) error {
 	fmt.Println("===========================")
 	fmt.Printf("[Build]            %s\n", buildLine(version.CurrentBuildInfo()))
 	fmt.Printf("[Config Vault]     %s (exists=%v, providers=%d)\n", store.Path(), store.Exists(), len(cfg.Providers))
+	if gatewayConfigPath != "" {
+		fmt.Printf("[Gateway Vault]   %s\n", gatewayConfigPath)
+	} else if hasGatewayOverview {
+		fmt.Printf("[Gateway Vault]   unknown (the running gateway did not report which vault it reads)\n")
+	}
 	if valErr != nil {
 		fmt.Printf("  ✗ Validation error: %v\n", valErr)
 	} else {
 		fmt.Println("  ✓ Security & SSRF validation passed")
 	}
-	for _, w := range dangling {
+	for _, w := range warnings {
 		fmt.Printf("  ! %s\n", w)
 	}
 	for _, line := range launchAgentLines(launchd) {
@@ -734,10 +770,63 @@ func doctorTrustStoreBundlePath(vaultPath string) string {
 	return filepath.Join(antigravity.DefaultCertsDir(filepath.Dir(vaultPath)), "ca-bundle.pem")
 }
 
-// doctorGatewayUpdate reads the update block the running gateway already
-// cached. It is best-effort: an offline gateway or an unreadable answer
-// simply means "no update information", never a doctor failure.
-func doctorGatewayUpdate(base string, gatewayOnline bool) (map[string]any, bool) {
+// doctorConfigPathWarning compares the vault the CLI reads with the vault the
+// running gateway reports. A mismatch means the two show different provider
+// lists, which is the single most confusing report a Linux user can get.
+//
+// The comparison is path-based: the same file reached through a symlink or a
+// relative path is still the same vault, so the paths are cleaned first.
+func doctorConfigPathWarning(cliPath string, overview map[string]any, hasOverview bool) (string, string) {
+	if !hasOverview {
+		return "", ""
+	}
+	gatewayPath, _ := overview["configPath"].(string)
+	if strings.TrimSpace(gatewayPath) == "" {
+		return "", ""
+	}
+	// A relative path cannot be resolved confidently: it depends on the
+	// working directory of the gateway process. Reporting a mismatch would
+	// be a guess, so the path is treated as unknown.
+	if !filepath.IsAbs(gatewayPath) {
+		return "", ""
+	}
+	if sameConfigPath(cliPath, gatewayPath) {
+		return gatewayPath, ""
+	}
+	return gatewayPath, fmt.Sprintf("the CLI reads %q but the running gateway reads %q: they are different vaults, so the gateway may serve a different model list - start the gateway with AGY_BYOM_CONFIG_DIR set to %q (the directory of the CLI's vault) and restart it", cliPath, gatewayPath, filepath.Dir(cliPath))
+}
+
+// sameConfigPath reports whether two paths point at the same file. It
+// compares the cleaned absolute paths and, when both exist, the files
+// themselves.
+func sameConfigPath(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil {
+		if absA == absB {
+			return true
+		}
+	}
+	if infoA, err := os.Stat(a); err == nil {
+		if infoB, err := os.Stat(b); err == nil {
+			return os.SameFile(infoA, infoB)
+		}
+	}
+	return false
+}
+
+// doctorGatewayOverview reads the running gateway's overview payload. It is
+// best-effort: an offline gateway or an unreadable answer simply means "no
+// gateway details", never a doctor failure.
+//
+// The payload carries the vault the GATEWAY actually reads, so the CLI can
+// show both paths and warn when they differ (a gateway started from a
+// systemd unit with a different AGY_BYOM_CONFIG_DIR sees another provider
+// list than the CLI).
+func doctorGatewayOverview(base string, gatewayOnline bool) (map[string]any, bool) {
 	if !gatewayOnline {
 		return nil, false
 	}
@@ -753,6 +842,14 @@ func doctorGatewayUpdate(base string, gatewayOnline bool) (map[string]any, bool)
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var ov map[string]any
 	if json.Unmarshal(body, &ov) != nil {
+		return nil, false
+	}
+	return ov, true
+}
+
+// doctorGatewayUpdate extracts the update block from a gateway overview.
+func doctorGatewayUpdate(ov map[string]any, hasOverview bool) (map[string]any, bool) {
+	if !hasOverview {
 		return nil, false
 	}
 	upd, ok := ov["update"].(map[string]any)
@@ -1141,45 +1238,6 @@ func refreshInstalledPlugin() {
 		return
 	}
 	fmt.Printf("✓ Antigravity plugin refreshed (v%s): %s\n", after, dstDir)
-}
-
-func cmdUninstall(args []string) error {
-	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
-	keep := fs.Bool("keep-settings", false, "Keep customModelsConfig in Antigravity settings.json")
-	purge := fs.Bool("purge", false, "Delete vault config, telemetry data, and installed Antigravity plugin")
-	_ = fs.Parse(args)
-
-	msg, err := antigravity.UninstallService()
-	if err != nil {
-		return err
-	}
-	fmt.Println("✓", msg)
-
-	if !*keep {
-		if store, err := config.NewStore(""); err == nil {
-			if st, rerr := antigravity.RemoveSync(store.Get()); rerr == nil {
-				fmt.Printf("✓ Cleaned agy-byom entries from %s\n", st.SettingsPath)
-			}
-		}
-	}
-
-	if *purge {
-		if cfgDir, err := config.DefaultConfigDir(); err == nil && cfgDir != "" {
-			clean := filepath.Clean(cfgDir)
-			if filepath.Base(clean) == "agy-byom" {
-				_ = os.RemoveAll(clean)
-				fmt.Printf("✓ Purged config & telemetry vault: %s\n", clean)
-			} else {
-				fmt.Fprintf(os.Stderr, "! Skipped unsafe --purge on non-agy-byom dir %q; remove files manually\n", clean)
-			}
-		}
-		if home, err := os.UserHomeDir(); err == nil {
-			plugDir := filepath.Join(home, ".gemini", "config", "plugins", "agy-byom")
-			_ = os.RemoveAll(plugDir)
-			fmt.Printf("✓ Removed Antigravity plugin: %s\n", plugDir)
-		}
-	}
-	return nil
 }
 
 // cmdLaunchAgy launches an isolated `agy` CLI session routed through our local

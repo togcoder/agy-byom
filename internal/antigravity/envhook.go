@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +42,10 @@ type DesktopHookStatus struct {
 	Installed bool   `json:"installed"`
 	EnvFile   string `json:"envFile"`
 	RCFile    string `json:"rcFile"`
+	// EnvError reports why the environment script could not be located, for
+	// example when the configuration directory cannot be resolved. The hook
+	// state is then unknown, not "not installed".
+	EnvError string `json:"envError,omitempty"`
 	// VSCodeExtension reports whether the generated hook also covers Visual
 	// Studio Code (opt-in via antigravity.vscodeExtension).
 	VSCodeExtension bool `json:"vscodeExtension"`
@@ -102,7 +107,12 @@ func detectShellRCFiles() []string {
 }
 
 func GetDesktopHookStatus() DesktopHookStatus {
-	envPath, _ := envScriptPath()
+	envPath, err := envScriptPath()
+	if err != nil {
+		// The environment script cannot be located, so the state of the hook
+		// is unknown: it must not be reported as "not installed".
+		return DesktopHookStatus{EnvError: err.Error()}
+	}
 	if runtime.GOOS == "windows" {
 		_, err := os.Stat(envPath)
 		return DesktopHookStatus{
@@ -324,12 +334,18 @@ unset _agy_byom_resolving
 }
 
 // RemoveDesktopHook removes the marker block from shell RC files and env.sh / Windows launcher.
+//
+// A removal that fails is reported: the caller must know that a stale hook
+// is still in place instead of being told the cleanup succeeded.
 func RemoveDesktopHook() (DesktopHookStatus, error) {
-	envPath, _ := envScriptPath()
-	if envPath != "" {
-		_ = os.Remove(envPath)
+	envPath, err := envScriptPath()
+	if err != nil {
+		return DesktopHookStatus{}, fmt.Errorf("locate the environment script: %w", err)
 	}
 	if runtime.GOOS == "windows" {
+		if err := removeEnvScript(envPath); err != nil {
+			return DesktopHookStatus{}, err
+		}
 		st := GetDesktopHookStatus()
 		if _, err := syncWindowsUserEnv("", false); err != nil {
 			st.UserEnvError = err.Error()
@@ -337,7 +353,18 @@ func RemoveDesktopHook() (DesktopHookStatus, error) {
 		st.UserEnv = false
 		return st, nil
 	}
+
+	// The shell RC files live in the home directory, so it has to resolve: a
+	// silently skipped home would leave the hook in place while the caller
+	// is told that everything is clean.
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return DesktopHookStatus{}, fmt.Errorf("resolve the home directory: %w", err)
+	}
+	if err := removeEnvScript(envPath); err != nil {
+		return DesktopHookStatus{}, err
+	}
+
 	var candidates []string
 	seen := map[string]bool{}
 	addCand := func(p string) {
@@ -349,27 +376,41 @@ func RemoveDesktopHook() (DesktopHookStatus, error) {
 	for _, rc := range detectShellRCFiles() {
 		addCand(rc)
 	}
-	if err == nil {
-		for _, rc := range []string{
-			filepath.Join(home, ".profile"),
-			filepath.Join(home, ".bash_profile"),
-			filepath.Join(home, ".bash_login"),
-			filepath.Join(home, ".bashrc"),
-			filepath.Join(home, ".zlogin"),
-			filepath.Join(home, ".zshrc"),
-			filepath.Join(home, ".config", "fish", "conf.d", "agy-byom.fish"),
-		} {
-			addCand(rc)
-		}
+	for _, rc := range []string{
+		filepath.Join(home, ".profile"),
+		filepath.Join(home, ".bash_profile"),
+		filepath.Join(home, ".bash_login"),
+		filepath.Join(home, ".bashrc"),
+		filepath.Join(home, ".zlogin"),
+		filepath.Join(home, ".zshrc"),
+		filepath.Join(home, ".config", "fish", "conf.d", "agy-byom.fish"),
+	} {
+		addCand(rc)
 	}
 	for _, rc := range candidates {
 		if strings.HasSuffix(rc, "agy-byom.fish") {
-			_ = os.Remove(rc)
+			if err := os.Remove(rc); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return DesktopHookStatus{}, fmt.Errorf("remove %s: %w", rc, err)
+			}
 			continue
 		}
-		_ = removeMarkerBlock(rc)
+		if err := removeMarkerBlock(rc); err != nil {
+			return DesktopHookStatus{}, fmt.Errorf("clean %s: %w", rc, err)
+		}
 	}
 	return GetDesktopHookStatus(), nil
+}
+
+// removeEnvScript deletes the generated env script. A file that is already
+// gone is not an error, but a file that cannot be removed is reported.
+func removeEnvScript(envPath string) error {
+	if envPath == "" {
+		return nil
+	}
+	if err := os.Remove(envPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", envPath, err)
+	}
+	return nil
 }
 
 func installFishHook(path, baseURL, bundlePath string, vscode bool) error {
@@ -482,7 +523,10 @@ func upsertMarkerBlock(path, block string) error {
 func removeMarkerBlock(path string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	}
 	cleaned := stripMarkerBlock(string(raw))
 	if cleaned == string(raw) {

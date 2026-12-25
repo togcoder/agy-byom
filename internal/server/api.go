@@ -607,6 +607,7 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	// Probe/test actions carry no Models field; keep the saved models so
 	// reasoning probes (probeReasoning) also work for unsaved UI edits.
 	if saved != nil {
+		prov.FastMode = saved.FastMode
 		prov.Models = append([]config.ModelConfig(nil), saved.Models...)
 	}
 	if err := config.ValidateUpstreamURL(prov.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
@@ -714,6 +715,9 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 			if m.ContextWindow > 0 {
 				entry["contextWindow"] = m.ContextWindow
 			}
+			if m.MaxTokens > 0 {
+				entry["maxTokens"] = m.MaxTokens
+			}
 			if len(m.ReasoningEfforts) > 0 {
 				entry["reasoningEfforts"] = m.ReasoningEfforts
 			}
@@ -741,6 +745,7 @@ type discoveredModel struct {
 	ID            string                     `json:"id"`
 	Name          string                     `json:"name"`
 	Reasoning     *bool                      `json:"reasoning,omitempty"`
+	SupportsTools *bool                      `json:"supportsTools,omitempty"`
 	ContextWindow int                        `json:"contextWindow,omitempty"`
 	MaxTokens     int                        `json:"maxTokens,omitempty"`
 	Inputs        []string                   `json:"inputs,omitempty"`
@@ -760,6 +765,8 @@ func discoveryKind(prov config.ProviderConfig, u *url.URL) string {
 		return "siliconflow"
 	case strings.Contains(identity, "openrouter"):
 		return "openrouter"
+	case strings.Contains(identity, "undersky"):
+		return "undersky"
 	default:
 		return "generic"
 	}
@@ -926,11 +933,128 @@ func (s *Server) discoverProviderModels(ctx context.Context, cfg config.Config, 
 			seenTokens[token] = true
 			query.Set("pageToken", token)
 		default:
+			if kind == "undersky" {
+				s.enrichUnderSkySpecs(ctx, cfg, prov, models)
+			}
 			return endpoint, models, nil
 		}
 		u.RawQuery = query.Encode()
 	}
 	return endpoint, models, nil
+}
+
+// enrichUnderSkySpecs fetches same-origin /api/v1/endpoints metadata (public,
+// no auth header sent) to fill contextWindow, maxOutput, reasoning, tools, and
+// vision specs that UnderSky omits from /v1/models. Failures are non-fatal.
+func (s *Server) enrichUnderSkySpecs(ctx context.Context, cfg config.Config, prov config.ProviderConfig, models []discoveredModel) {
+	if len(models) == 0 {
+		return
+	}
+	base, err := url.Parse(prov.BaseURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return
+	}
+	epURL := &url.URL{Scheme: base.Scheme, Host: base.Host, Path: "/api/v1/endpoints"}
+	if err := validateDiscoveryURL(epURL.String(), prov.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, epURL.String(), nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	client := s.noRedirectClient()
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	resp.Body.Close()
+	if readErr != nil || len(body) > 2<<20 || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var doc struct {
+		Data struct {
+			Endpoints []struct {
+				Models []struct {
+					Model string `json:"model"`
+					Specs *struct {
+						ContextWindow int   `json:"contextWindow"`
+						MaxOutput     int   `json:"maxOutput"`
+						Reasoning     *bool `json:"reasoning"`
+						Tools         *bool `json:"tools"`
+						Vision        *bool `json:"vision"`
+					} `json:"specs"`
+				} `json:"models"`
+			} `json:"endpoints"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return
+	}
+	type specInfo struct {
+		contextWindow int
+		maxOutput     int
+		reasoning     *bool
+		tools         *bool
+		vision        *bool
+	}
+	byID := map[string]specInfo{}
+	for _, ep := range doc.Data.Endpoints {
+		for _, m := range ep.Models {
+			id := strings.TrimSpace(m.Model)
+			if id == "" || m.Specs == nil {
+				continue
+			}
+			cur := byID[id]
+			if cur.contextWindow == 0 && m.Specs.ContextWindow > 0 {
+				cur.contextWindow = m.Specs.ContextWindow
+			}
+			if cur.maxOutput == 0 && m.Specs.MaxOutput > 0 {
+				cur.maxOutput = m.Specs.MaxOutput
+			}
+			if cur.reasoning == nil && m.Specs.Reasoning != nil {
+				v := *m.Specs.Reasoning
+				cur.reasoning = &v
+			}
+			if cur.tools == nil && m.Specs.Tools != nil {
+				v := *m.Specs.Tools
+				cur.tools = &v
+			}
+			if cur.vision == nil && m.Specs.Vision != nil {
+				v := *m.Specs.Vision
+				cur.vision = &v
+			}
+			byID[id] = cur
+		}
+	}
+	for i := range models {
+		sp, ok := byID[models[i].ID]
+		if !ok {
+			continue
+		}
+		if models[i].ContextWindow == 0 && sp.contextWindow > 0 {
+			models[i].ContextWindow = sp.contextWindow
+		}
+		if models[i].MaxTokens == 0 && sp.maxOutput > 0 {
+			models[i].MaxTokens = sp.maxOutput
+		}
+		if models[i].Reasoning == nil && sp.reasoning != nil {
+			v := *sp.reasoning
+			models[i].Reasoning = &v
+		}
+		if models[i].SupportsTools == nil && sp.tools != nil {
+			v := *sp.tools
+			models[i].SupportsTools = &v
+		}
+		if len(models[i].Inputs) == 0 && sp.vision != nil {
+			if *sp.vision {
+				models[i].Inputs = []string{"text", "image"}
+			} else {
+				models[i].Inputs = []string{"text"}
+			}
+		}
+	}
 }
 
 func discoveryString(object map[string]any, keys ...string) string {
@@ -1026,10 +1150,17 @@ func parseDiscoveredModel(raw any, kind string, isGoogleAI bool) (discoveredMode
 		model.Reasoning = &reasoning
 	} else if parameters, ok := object["supported_parameters"].([]any); ok {
 		for _, parameter := range parameters {
-			if name, ok := parameter.(string); ok && (name == "reasoning" || name == "reasoning_effort") {
+			name, ok := parameter.(string)
+			if !ok {
+				continue
+			}
+			if (name == "reasoning" || name == "reasoning_effort") && model.Reasoning == nil {
 				reasoning := true
 				model.Reasoning = &reasoning
-				break
+			}
+			if name == "tools" && model.SupportsTools == nil {
+				tools := true
+				model.SupportsTools = &tools
 			}
 		}
 	}
@@ -1056,10 +1187,10 @@ func parseDiscoveredModel(raw any, kind string, isGoogleAI bool) (discoveredMode
 		}
 	}
 	if price, ok := object["pricing"].(map[string]any); ok {
-		input, hasInput := discoveryNumber(price, "inputPerM", "input_per_million")
-		output, hasOutput := discoveryNumber(price, "outputPerM", "output_per_million")
-		cache, hasCache := discoveryNumber(price, "cacheReadPerM", "cache_read_per_million")
-		cacheCreate, hasCacheCreate := discoveryNumber(price, "cacheCreatePerM", "cache_create_per_million", "cache_write_per_million")
+		input, hasInput := discoveryNumber(price, "inputPerM", "input_per_million", "prompt_per_1m")
+		output, hasOutput := discoveryNumber(price, "outputPerM", "output_per_million", "completion_per_1m")
+		cache, hasCache := discoveryNumber(price, "cacheReadPerM", "cache_read_per_million", "cache_hit_per_1m", "cache_read_per_1m")
+		cacheCreate, hasCacheCreate := discoveryNumber(price, "cacheCreatePerM", "cache_create_per_million", "cache_write_per_million", "cache_write_per_1m", "cache_create_per_1m")
 		if kind == "openrouter" {
 			if value, ok := discoveryNumber(price, "prompt"); ok {
 				input, hasInput = value*1e6, true
@@ -1255,6 +1386,9 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 				"content": "Reply with exactly: OK",
 			}},
 		}
+		if tier := chatGPTTier(prov, modelID); tier != "" {
+			testPayload["service_tier"] = tier
+		}
 		if probeReasoning {
 			testPayload["reasoning"] = map[string]string{"effort": "low"}
 		}
@@ -1315,9 +1449,10 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var parsed struct {
-		ID    string `json:"id"`
-		Model string `json:"model"`
-		Usage struct {
+		ServiceTier string `json:"service_tier"`
+		ID          string `json:"id"`
+		Model       string `json:"model"`
+		Usage       struct {
 			InputTokens      int `json:"input_tokens"`
 			OutputTokens     int `json:"output_tokens"`
 			PromptTokens     int `json:"prompt_tokens"`
@@ -1339,6 +1474,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		if collected != nil {
 			parsed.ID = collected.ID
+			parsed.ServiceTier = collected.ServiceTier
 			parsed.Model = collected.Model
 			if collected.Usage != nil {
 				parsed.Usage.InputTokens = collected.Usage.InputTokens
@@ -1364,6 +1500,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		"statusCode":   statusCode,
 		"latencyMs":    latencyMs,
 		"responseId":   parsed.ID,
+		"serviceTier":  parsed.ServiceTier,
 		"inputTokens":  inTok,
 		"outputTokens": outTok,
 	})
@@ -1493,6 +1630,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		rReq.ServiceTier = chatGPTTier(prov, modelID)
 		raw, _ := json.Marshal(rReq)
 		_ = json.Unmarshal(raw, &payloadMap)
 	default:

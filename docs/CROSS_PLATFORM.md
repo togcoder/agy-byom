@@ -33,6 +33,13 @@
    systemctl --user status agy-byom.service
    journalctl --user -u agy-byom.service -n 50 --no-pager
    ```
+4. **The background gateway and the CLI read the same vault:**
+   - `agy-byom install` writes the systemd --user unit with `Environment="AGY_BYOM_CONFIG_DIR=<absolute path>"`, where the path is the configuration directory it resolves at install time. A systemd `--user` manager does not inherit `AGY_BYOM_CONFIG_DIR` exported in your shell, so without that line the background gateway can read a different vault than the CLI — a different provider list and a different model catalog.
+   - **Already installed?** The unit file on disk keeps its old content until you reinstall it: run `agy-byom install` again (or reinstall the service) to pick up the change. If you set `AGY_BYOM_CONFIG_DIR` yourself, run the install with the same value. Until then the gateway may still be running with the old, unpinned vault.
+   - `agy-byom doctor` shows both vaults: the config file the CLI reads (`[Config Vault]`) and the one the running gateway reports (`[Gateway Vault]`, `gatewayConfigPath` in `--json`). When they differ, doctor warns that the gateway may serve a different model list. When the gateway is running but does not report its vault, doctor says it is `unknown` instead of guessing.
+5. **Uninstall confirms what it removed:**
+   - `agy-byom uninstall` stops and disables the systemd --user unit and deletes the unit file only after systemd confirms the unit is inactive (or failed) **and** disabled. If that state cannot be confirmed — no user bus, an unknown state, a still-active unit, a failed `disable` — the unit file is **kept** and the command fails with the manual `systemctl --user disable --now agy-byom.service` command to run.
+   - `agy-byom uninstall --purge` refuses a target whose path contains a symbolic link **anywhere**, including above `$HOME`. On such an installation the purge fails with a message that says the link has to be removed by hand; nothing is deleted.
 
 ---
 
@@ -95,7 +102,9 @@
    - Windows has no login shell for Antigravity to read, so `sync-antigravity` writes `CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL` and, when no API key is set, `GEMINI_API_KEY=agy-byom-local` to the user environment (`HKCU\Environment`). The Desktop App, the Antigravity IDE (its `agy --hub` agent hub) and `agy` started from the Start menu, the taskbar or a new terminal then use the gateway. Native models pass through to Google.
    - Values you set yourself (user or machine environment) are kept; `AGY_BYOM_USER_ENV` records what agy-byom wrote so a port change or `agy-byom uninstall` only touches those. Set `AGY_BYOM_NO_USER_ENV=1` before `agy-byom sync-antigravity` to opt out.
    - Like the POSIX hook's `/healthz` check, the variables exist only while the gateway runs: `agy-byom serve` writes them once it listens and removes them on a clean stop, and `sync-antigravity` only writes them while the gateway answers. Antigravity opened while the gateway is stopped uses Google directly. A gateway that crashes or is killed leaves them until it starts again (the Startup entry starts it at login).
+   - The variables are written as soon as the gateway runs, before the first BYOM model exists, and they stay when every model is turned off. An Antigravity opened after install therefore already asks the gateway for its model list: models added later in BYOM Studio appear with the picker's refresh button, without quitting Antigravity.
    - Programs already running keep their old environment: run `agy-byom restart-antigravity` once after installing.
+   - **Windows 11 Smart App Control & antivirus:** release `.exe` binaries are SHA-256 verified against `SHA256SUMS.txt` but are not yet Authenticode-signed (`Get-AuthenticodeSignature` reports `NotSigned`). Using `npx -y agy-byom@latest install` avoids PowerShell `irm | iex` / `.ps1` script blocks, **but** it still launches the same unsigned `agy-byom.exe`, so Smart App Control (Event 3077/3033) may still block it until releases are Authenticode-signed. Never disable your security software blindly; if you prefer, you can inspect and build from source with Go 1.26+.
    - `sync-antigravity` also writes `%APPDATA%\agy-byom\launch-antigravity.cmd`, which starts the first of `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe` and `%ProgramFiles%\Antigravity IDE\Antigravity IDE.exe` with the gateway variables set.
 
 ---
@@ -111,5 +120,11 @@ agy-byom uninstall --purge
 ```
 
 > **macOS:** `uninstall` verifies the unload before deleting anything. It runs `launchctl bootout` / `launchctl unload` and then checks with `launchctl print` that the job is really gone. If the job is still loaded, or the launchd domain is unreachable (e.g. no GUI session) so the state cannot be verified, the plist is **kept** and uninstall returns an error naming the plist path — it does not report success. The plist is removed only once the unload is confirmed. If a job is still loaded, remove it by label: `launchctl bootout gui/$(id -u)/io.agy.byom`. See [TROUBLESHOOTING_MACOS.md](TROUBLESHOOTING_MACOS.md).
+
+> **A failed step is a failure, not a success.** On every platform `agy-byom uninstall` verifies each step before it reports it: if the service cannot be stopped, or the Antigravity settings cannot be cleaned, the command exits non-zero and **nothing sensitive is purged**. Re-run it after fixing what the error names.
+
+> **It also says what it left behind.** When the Antigravity IDE settings still carry something agy-byom does not own — a value you set yourself, or a value that points at the gateway but is not agy-byom's — uninstall cleans the rest and names what is left instead of reporting a complete removal. That is a note, not a failure: the command still succeeds, and it is your value, so it stays.
+
+> **`--purge` only removes what it is sure about.** It deletes the vault and the plugin only when **both** targets are exact, clean, absolute paths ending in an `agy-byom` directory, when no symbolic link appears anywhere in either path, and when the two targets are neither the same directory nor one inside the other. Both targets are inspected **before** the first deletion, so a refused or unreadable target leaves your vault and your plugin untouched. The plugin goes first: if it cannot be removed, the vault stays so your configuration can still be exported and installed again. A path that contains a symbolic link is refused with an error that says the link has to be removed by hand — that includes a symlinked `$HOME` or `~/.config`, which some setups have.
 
 > Uninstall strips only the agy-byom marker blocks and owned JSON entries from your settings and RC files, and keeps the one-time `.agy-byom.bak` backups beside each modified file so you can inspect the pre-install state.

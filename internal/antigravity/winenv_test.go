@@ -147,8 +147,54 @@ func TestClaimWinEnvFollowsTheGatewayLifetime(t *testing.T) {
 		t.Fatalf("a clean stop must leave nothing, so Antigravity falls back to Google: %v", user)
 	}
 
+	// Before the first BYOM model the gateway still claims it: Antigravity reads
+	// its environment only at start, so one opened now must already ask the
+	// gateway, or models added later stay hidden until it is reopened.
 	cfg.Antigravity.UnlockOrchestrator = false
+	release, err = claimWinEnv(cfg)
+	if err != nil || user["CLOUD_CODE_URL"] != EndpointBase(cfg) {
+		t.Fatalf("a running gateway must claim the user environment before the first model: %v %v", user, err)
+	}
+	release()
+	if len(user) != 0 {
+		t.Fatalf("a clean stop must leave nothing: %v", user)
+	}
+
+	t.Setenv("AGY_BYOM_NO_USER_ENV", "1")
 	if _, err := claimWinEnv(cfg); err != nil || len(user) != 0 {
-		t.Fatalf("no BYOM in use, nothing to claim: %v %v", user, err)
+		t.Fatalf("the opt-out must keep the user environment untouched: %v %v", user, err)
+	}
+}
+
+func TestDesktopHookWantedKeepsWindowsHookBeforeFirstModel(t *testing.T) {
+	empty := config.DefaultConfig()
+	withModel := config.DefaultConfig()
+	withModel.Providers = []config.ProviderConfig{{ID: "p", Enabled: true, Models: []config.ModelConfig{{ID: "m", Enabled: true}}}}
+	for _, tc := range []struct {
+		goos string
+		cfg  config.Config
+		want bool
+	}{
+		{"windows", empty, true},
+		{"windows", withModel, true},
+		{"linux", empty, false},
+		{"darwin", empty, false},
+		{"linux", withModel, true},
+	} {
+		if got := desktopHookWanted(tc.goos, tc.cfg); got != tc.want {
+			t.Errorf("desktopHookWanted(%s, models=%d) = %v, want %v", tc.goos, len(tc.cfg.Providers), got, tc.want)
+		}
+	}
+}
+
+// Sync tests must never reach the developer's real HKCU\Environment, where an
+// installed agy-byom keeps its gateway variables.
+func TestTestBinaryNeverTouchesRealUserEnv(t *testing.T) {
+	got, err := readWinEnv(false, []string{"Path", "PATH", "TEMP", "CLOUD_CODE_URL"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("a test binary must read an empty user environment, got %v %v", got, err)
+	}
+	if err := writeWinEnv([]winEnvChange{{Name: "CLOUD_CODE_URL"}}); err != nil {
+		t.Fatalf("a test binary's writes must go nowhere: %v", err)
 	}
 }

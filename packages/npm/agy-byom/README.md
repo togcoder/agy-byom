@@ -1,10 +1,14 @@
 # agy-byom (npm installer)
 
-Installs [agy-byom](https://github.com/minhdevtry/agy-byom), the local BYOM/BYOK gateway for Google Antigravity, without a Go toolchain and without `curl | bash` or `irm | iex`.
+Installs [agy-byom](https://github.com/minhdevtry/agy-byom), an independent BYOM/BYOK plugin for Google Antigravity, and its local gateway, without a Go toolchain and without `curl | bash` or `irm | iex`.
 
 ```bash
 npx -y agy-byom@latest install
 ```
+
+Before installing, save your work. Setup may reopen Antigravity and add the binary directory to your user PATH. To keep the current session open, run `npx -y agy-byom@latest install --no-restart` and reopen Antigravity yourself later. On Windows, the running gateway can set user-level endpoint variables even before you add your first model.
+
+[Privacy policy](https://github.com/minhdevtry/agy-byom/blob/main/PRIVACY.md) · [Code signing policy](https://github.com/minhdevtry/agy-byom/blob/main/docs/CODE_SIGNING.md)
 
 What it does:
 
@@ -17,6 +21,8 @@ Then open Antigravity and run `agy-byom verify` to check that your models show u
 
 | Option / variable | Effect |
 | --- | --- |
+| `--no-restart` | Skip reopening Antigravity after setup |
+| `AGY_BYOM_NO_MODIFY_PATH=1` | Leave your PATH unchanged |
 | `--binary-only` | Only download and verify the binary; skip the service, integration and plugin setup |
 | `AGY_BYOM_VERSION=vX.Y.Z` | Install a specific release (default: the release matching this package version) |
 | `AGY_BYOM_BIN_DIR=<dir>` | Install directory |
@@ -26,4 +32,8 @@ The package has no dependencies and no `postinstall` script; everything happens 
 
 Requires Node.js 18 or newer. Windows arm64 has no published build yet.
 
-License: MIT.
+Note on Windows 11 Smart App Control: `npx` avoids `irm | iex` / `.ps1` script blocks and verifies `SHA256SUMS.txt`, but it launches the same release `agy-byom.exe`, which is not yet Authenticode-signed. See [Windows troubleshooting](https://github.com/minhdevtry/agy-byom/blob/main/docs/CROSS_PLATFORM.md) for details.
+
+To remove the integration, run `agy-byom uninstall`. Review the [removal instructions](https://github.com/minhdevtry/agy-byom/blob/main/PRIVACY.md#installation-and-removal) before removing saved data.
+
+License: MIT (included in the npm package).

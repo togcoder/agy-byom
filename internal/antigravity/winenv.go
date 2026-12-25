@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"testing"
 	"time"
 
 	"agy-byom/internal/config"
@@ -27,8 +28,18 @@ import (
 // opened while the gateway is stopped gets its native models from Google as
 // if agy-byom were not installed. A gateway that crashes or is killed leaves
 // them until it starts again (the Startup launcher starts it at login).
-// AGY_BYOM_NO_USER_ENV=1, removing every BYOM model, or `agy-byom uninstall`
-// takes them out.
+// AGY_BYOM_NO_USER_ENV=1 or `agy-byom uninstall` takes them out.
+//
+// They are written even before the first BYOM model exists. Antigravity reads
+// its environment only when it starts, so an Antigravity opened right after
+// install without them never asks the gateway for its catalog, and the models
+// then added in BYOM Studio stay hidden until it is quit and reopened. With
+// them in place the picker's refresh shows new models at once. All of them
+// are needed: the catalog comes through CLOUD_CODE_URL, but a BYOM chat also
+// needs the key in Antigravity's environment. The cost is that, while the
+// gateway runs, native traffic goes through its passthrough before any BYOM
+// model is used, and programs started afterwards see the placeholder key
+// unless the user set their own; AGY_BYOM_NO_USER_ENV=1 opts out.
 
 // winEnvOwnerVar records the gateway URL agy-byom wrote, so a later port
 // change or uninstall only touches values agy-byom set itself.
@@ -126,17 +137,30 @@ func winEnvScript(changes []winEnvChange) string {
 // replaced in tests.
 var (
 	readWinEnv  = readWinEnvRegistry
-	writeWinEnv = func(changes []winEnvChange) error {
-		out, err := runHiddenCmd("powershell", "-NoProfile", "-NonInteractive", "-Command", winEnvScript(changes))
-		if err != nil {
-			if detail := formatServiceCmdOutput(out); detail != "" {
-				return fmt.Errorf("%w: %s", err, detail)
-			}
-			return err
-		}
-		return nil
-	}
+	writeWinEnv = writeWinEnvPowerShell
 )
+
+// A test binary never reaches the real HKCU\Environment: it reads an empty
+// environment and its writes go nowhere. Sync tests run on developer machines
+// where agy-byom may be installed, and would otherwise remove or repoint the
+// real gateway variables. Tests that need state use fakeWinEnv.
+func init() {
+	if testing.Testing() {
+		readWinEnv = func(bool, []string) (map[string]string, error) { return map[string]string{}, nil }
+		writeWinEnv = func([]winEnvChange) error { return nil }
+	}
+}
+
+func writeWinEnvPowerShell(changes []winEnvChange) error {
+	out, err := runHiddenCmd("powershell", "-NoProfile", "-NonInteractive", "-Command", winEnvScript(changes))
+	if err != nil {
+		if detail := formatServiceCmdOutput(out); detail != "" {
+			return fmt.Errorf("%w: %s", err, detail)
+		}
+		return err
+	}
+	return nil
+}
 
 // syncWindowsUserEnv points the user environment at base (install=true) or
 // takes out what agy-byom wrote. It returns the variables kept because the
@@ -184,10 +208,10 @@ var gatewayAnswers = func(base string) bool {
 }
 
 // ClaimWindowsUserEnv is called by `agy-byom serve` once it listens: on
-// Windows it points the user environment at the gateway (when BYOM is in use)
-// and returns a release func for a clean shutdown that takes it out again, so
-// Antigravity started while the gateway is stopped uses Google directly.
-// Elsewhere it does nothing.
+// Windows it points the user environment at the gateway, with or without BYOM
+// models (see the top of this file), and returns a release func for a clean
+// shutdown that takes it out again, so Antigravity started while the gateway
+// is stopped uses Google directly. Elsewhere it does nothing.
 func ClaimWindowsUserEnv(cfg config.Config) (release func(), err error) {
 	if runtime.GOOS != "windows" {
 		return func() {}, nil
@@ -196,6 +220,6 @@ func ClaimWindowsUserEnv(cfg config.Config) (release func(), err error) {
 }
 
 func claimWinEnv(cfg config.Config) (func(), error) {
-	_, err := syncWindowsUserEnv(EndpointBase(cfg), needsCloudCodeHook(cfg))
+	_, err := syncWindowsUserEnv(EndpointBase(cfg), true)
 	return func() { _, _ = syncWindowsUserEnv("", false) }, err
 }

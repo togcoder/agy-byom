@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -615,6 +616,74 @@ func TestExtraOrchestratorsInjectsNativeModel(t *testing.T) {
 	}
 	if got := strings.Join(roles.Orchestrators, ","); got != "gemini-4-neon,gemini-4-hydrogen" {
 		t.Fatalf("expected extra orchestrator appended even without BYOM providers, got %s", got)
+	}
+}
+
+// On Windows the gateway owns CLOUD_CODE_URL before the first BYOM model
+// exists, so with no model configured Antigravity's native traffic must reach
+// Google exactly as it would without agy-byom.
+func TestCloudCodeNativeTrafficUntouchedWithoutBYOMModels(t *testing.T) {
+	const native = `{"models":{"gemini-4-hydrogen-high":{"model":"MODEL_PLACEHOLDER_M1","displayName":"Gemini 4 Hydrogen (High)"}}}`
+	const chatReply = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n"
+	chatBody := []byte(`{"model":"gemini-4-hydrogen-high","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+	var gotChat []byte
+	mockCC := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer user-oauth" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1internal:fetchAvailableModels":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(native))
+		case "/v1internal:streamGenerateContent":
+			gotChat, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(chatReply))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer mockCC.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.cloudCode.dailyURL = mockCC.URL
+	srv.cloudCode.prodURL = mockCC.URL
+	srv.cloudCode.preferredURL = mockCC.URL
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	post := func(path string, body []byte) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer user-oauth")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+
+	status, out := post("/v1internal:fetchAvailableModels", []byte(`{}`))
+	var got, want map[string]any
+	if err := json.Unmarshal(out, &got); err != nil || json.Unmarshal([]byte(native), &want) != nil {
+		t.Fatalf("catalog status=%d body=%s err=%v", status, out, err)
+	}
+	if status != http.StatusOK || !reflect.DeepEqual(got, want) {
+		t.Fatalf("with no BYOM model the native catalog must pass unchanged: status=%d got=%s", status, out)
+	}
+
+	status, out = post("/v1internal:streamGenerateContent?alt=sse", chatBody)
+	if status != http.StatusOK || string(out) != chatReply || !bytes.Equal(gotChat, chatBody) {
+		t.Fatalf("native chat must pass through byte for byte: status=%d reply=%q upstream got %q", status, out, gotChat)
 	}
 }
 

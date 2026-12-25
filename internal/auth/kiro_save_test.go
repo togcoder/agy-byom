@@ -159,3 +159,38 @@ func TestSQLLiteralEscapesSingleQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveKiroSelectsKeyAndValue(t *testing.T) {
+	oldQuery, oldExec := kiroSQLiteQuery, kiroSQLiteExec
+	defer func() { kiroSQLiteQuery, kiroSQLiteExec = oldQuery, oldExec }()
+
+	var gotQuery, gotExec string
+	kiroSQLiteQuery = func(_ context.Context, _ string, query string) ([][2]string, error) {
+		gotQuery = query
+		if !strings.Contains(query, "SELECT key, value FROM auth_kv") {
+			return nil, nil
+		}
+		return [][2]string{{"kirocli:social:token", `{"access_token":"old","refresh_token":"old-rt"}`}}, nil
+	}
+	kiroSQLiteExec = func(_ context.Context, _ string, stmt string) error {
+		gotExec = stmt
+		return nil
+	}
+
+	err := saveKiro(context.Background(), kiroCred{
+		method:  "social",
+		dbKey:   "kirocli:social:token",
+		access:  "new-access",
+		refresh: "new-refresh",
+		expires: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("saveKiro failed: %v (query=%q)", err, gotQuery)
+	}
+	if !strings.Contains(gotQuery, "SELECT key, value FROM auth_kv") {
+		t.Fatalf("saveKiro query must select both key and value for 0x1f separator parsing, got: %q", gotQuery)
+	}
+	if !strings.Contains(gotExec, "UPDATE auth_kv SET value = ") || !strings.Contains(gotExec, "new-access") {
+		t.Fatalf("unexpected UPDATE statement: %q", gotExec)
+	}
+}

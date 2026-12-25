@@ -156,6 +156,147 @@ func TestRestartAssumeSkipsPrompt(t *testing.T) {
 	}
 }
 
+// multiApp is a fake Antigravity host with several independent instances.
+type multiApp struct {
+	now       time.Time
+	insts     []appInstance
+	findErr   error
+	closed    []appInstance // the instances that are confirmed closed
+	still     []appInstance // the instances that are still running
+	waitErr   error
+	launched  []appInstance
+	launchErr map[int]error // a launch error per pid
+	catalogOK bool
+}
+
+func (m *multiApp) host() restartHost {
+	return restartHost{
+		Find: func() ([]appInstance, error) {
+			if m.findErr != nil {
+				return nil, m.findErr
+			}
+			return m.insts, nil
+		},
+		Quit: func(appInstance) error { return nil },
+		WaitClosed: func([]appInstance, time.Duration) ([]appInstance, []appInstance, error) {
+			return m.closed, m.still, m.waitErr
+		},
+		Launch: func(inst appInstance, _ []string) (func() bool, error) {
+			if err := m.launchErr[inst.PID]; err != nil {
+				return nil, err
+			}
+			m.launched = append(m.launched, inst)
+			return func() bool { return false }, nil
+		},
+		LaunchAll: true,
+		WaitCatalog: func(time.Time, time.Duration) (appFetch, bool) {
+			return appFetch{Status: 200, InjectedModels: 7}, m.catalogOK
+		},
+		Sleep: func(d time.Duration) { m.now = m.now.Add(d) },
+		Now:   func() time.Time { return m.now },
+	}
+}
+
+func TestRestartReopensEveryClosedInstance(t *testing.T) {
+	first := appInstance{PID: 10, Exe: "/opt/Antigravity/antigravity", Args: []string{"--profile", "one"}}
+	second := appInstance{PID: 20, Exe: "/opt/Antigravity/antigravity", Args: []string{"--profile", "two"}}
+	m := &multiApp{now: time.Unix(1000, 0), insts: []appInstance{first, second},
+		closed: []appInstance{first, second}, catalogOK: true}
+
+	var out bytes.Buffer
+	if got := runRestart(m.host(), opts(true, true), strings.NewReader(""), &out); got != restartDone {
+		t.Fatalf("got %v\n%s", got, out.String())
+	}
+	if len(m.launched) != 2 {
+		t.Fatalf("launched %d instances, want 2: %+v", len(m.launched), m.launched)
+	}
+	for i, want := range []appInstance{first, second} {
+		if m.launched[i].PID != want.PID || m.launched[i].Exe != want.Exe {
+			t.Fatalf("instance %d = %+v, want %+v", i, m.launched[i], want)
+		}
+		if strings.Join(m.launched[i].Args, " ") != strings.Join(want.Args, " ") {
+			t.Fatalf("instance %d launched with %q, want %q", i, m.launched[i].Args, want.Args)
+		}
+	}
+	if !strings.Contains(out.String(), "2 instances") {
+		t.Fatalf("the number of reopened instances is not reported:\n%s", out.String())
+	}
+	// The catalog request is collective: it proves that the gateway answered,
+	// not that every instance received the models.
+	if !strings.Contains(out.String(), "not that every instance received the models") {
+		t.Fatalf("the collective request is not qualified:\n%s", out.String())
+	}
+}
+
+func TestRestartOneFailedLaunchDoesNotStopTheOthers(t *testing.T) {
+	first := appInstance{PID: 10, Exe: "/opt/Antigravity/antigravity"}
+	second := appInstance{PID: 20, Exe: "/opt/Antigravity/antigravity"}
+	m := &multiApp{now: time.Unix(1000, 0), insts: []appInstance{first, second},
+		closed: []appInstance{first, second}, catalogOK: true,
+		launchErr: map[int]error{10: errors.New("no such file")}}
+
+	var out bytes.Buffer
+	if got := runRestart(m.host(), opts(true, true), strings.NewReader(""), &out); got != restartLaunchFailed {
+		t.Fatalf("got %v\n%s", got, out.String())
+	}
+	if len(m.launched) != 1 || m.launched[0].PID != 20 {
+		t.Fatalf("the second instance must still be reopened: %+v", m.launched)
+	}
+}
+
+func TestRestartOnlyConfirmedClosedInstancesAreReopened(t *testing.T) {
+	closed := appInstance{PID: 10, Exe: "/opt/Antigravity/antigravity"}
+	alive := appInstance{PID: 20, Exe: "/opt/Antigravity/antigravity"}
+	m := &multiApp{now: time.Unix(1000, 0), insts: []appInstance{closed, alive},
+		closed: []appInstance{closed}, still: []appInstance{alive}, catalogOK: true}
+
+	var out bytes.Buffer
+	if got := runRestart(m.host(), opts(true, true), strings.NewReader(""), &out); got != restartDone {
+		t.Fatalf("got %v\n%s", got, out.String())
+	}
+	if len(m.launched) != 1 || m.launched[0].PID != 10 {
+		t.Fatalf("only the confirmed closed instance may be reopened: %+v", m.launched)
+	}
+	if !strings.Contains(out.String(), "pid 20 is still running") {
+		t.Fatalf("the instance that is still running is not reported:\n%s", out.String())
+	}
+}
+
+func TestRestartFindErrorIsNotNotRunning(t *testing.T) {
+	m := &multiApp{now: time.Unix(1000, 0), findErr: errors.New("cannot read /proc")}
+
+	var out bytes.Buffer
+	res := runRestart(m.host(), opts(true, true), strings.NewReader(""), &out)
+	if res != restartFindFailed {
+		t.Fatalf("got %v\n%s", res, out.String())
+	}
+	if !res.failed() {
+		t.Fatal("a failed listing must fail the command")
+	}
+	if strings.Contains(out.String(), "not running") {
+		t.Fatalf("a failed listing must not be reported as 'not running':\n%s", out.String())
+	}
+	if len(m.launched) != 0 {
+		t.Fatal("nothing may be launched when the state is unknown")
+	}
+}
+
+func TestRestartSingleInstancePlatformsOpenOnlyOne(t *testing.T) {
+	first := appInstance{PID: 10, Exe: "/opt/Antigravity/antigravity"}
+	second := appInstance{PID: 20, Exe: "/opt/Antigravity/antigravity"}
+	m := &multiApp{now: time.Unix(1000, 0), insts: []appInstance{first, second},
+		closed: []appInstance{first, second}, catalogOK: true}
+	h := m.host()
+	h.LaunchAll = false // macOS and Windows run a single App
+
+	if got := runRestart(h, opts(true, true), strings.NewReader(""), &bytes.Buffer{}); got != restartDone {
+		t.Fatalf("got %v", got)
+	}
+	if len(m.launched) != 1 || m.launched[0].PID != 10 {
+		t.Fatalf("only one instance may be reopened: %+v", m.launched)
+	}
+}
+
 func TestRestartQuitNeverFinishesAndNeverLaunches(t *testing.T) {
 	f := &fakeApp{now: time.Unix(1000, 0), running: -1}
 	var out bytes.Buffer
@@ -298,5 +439,68 @@ func TestParseWindowsProcs(t *testing.T) {
 	}
 	if got, err := parseWindowsProcs([]byte("  \n")); err != nil || got != nil {
 		t.Fatalf("empty: %v %+v", err, got)
+	}
+}
+
+func TestRestartReturnsQuitFailedWhenOneInstanceCannotBeClosed(t *testing.T) {
+	a := appInstance{PID: 10, Exe: "/opt/Antigravity/antigravity", Args: []string{"--a"}}
+	b := appInstance{PID: 20, Exe: "/opt/Antigravity/antigravity", Args: []string{"--b"}}
+	var launched []int
+	h := restartHost{
+		LaunchAll: true,
+		Find:      func() ([]appInstance, error) { return []appInstance{a, b}, nil },
+		Quit: func(i appInstance) error {
+			if i.PID == b.PID {
+				return errors.New("permission denied")
+			}
+			return nil
+		},
+		WaitClosed: func(insts []appInstance, _ time.Duration) ([]appInstance, []appInstance, error) {
+			return insts, nil, nil
+		},
+		Launch: func(i appInstance, _ []string) (func() bool, error) {
+			launched = append(launched, i.PID)
+			return nil, nil
+		},
+		WaitCatalog: func(time.Time, time.Duration) (appFetch, bool) {
+			return appFetch{InjectedModels: 1}, true
+		},
+		Sleep: func(time.Duration) {},
+		Now:   time.Now,
+	}
+	var out strings.Builder
+	res := runRestart(h, restartOptions{Assume: true}, strings.NewReader(""), &out)
+	if res != restartQuitFailed {
+		t.Fatalf("res = %v, want restartQuitFailed; out:\n%s", res, out.String())
+	}
+	if len(launched) != 1 || launched[0] != a.PID {
+		t.Fatalf("launched = %v, want [%d]", launched, a.PID)
+	}
+}
+
+func TestWaitClosedFallbackPreservesConfirmedClosedOnFindError(t *testing.T) {
+	a := appInstance{PID: 10}
+	b := appInstance{PID: 20}
+	calls := 0
+	h := restartHost{
+		Find: func() ([]appInstance, error) {
+			calls++
+			if calls == 1 {
+				return []appInstance{b}, nil // a closed, b still alive
+			}
+			return nil, errors.New("proc unavailable")
+		},
+		Sleep: func(time.Duration) {},
+		Now:   time.Now,
+	}
+	closed, still, err := h.waitClosed([]appInstance{a, b}, time.Second)
+	if err == nil {
+		t.Fatal("expected find error")
+	}
+	if len(closed) != 1 || closed[0].PID != a.PID {
+		t.Fatalf("closed = %+v, want [pid 10]", closed)
+	}
+	if len(still) != 1 || still[0].PID != b.PID {
+		t.Fatalf("still = %+v, want [pid 20]", still)
 	}
 }

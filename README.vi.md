@@ -56,7 +56,7 @@ npx -y agy-byom@latest install
 curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
 ```
 
-**Windows** (cách dự phòng bằng PowerShell khi chưa có Node.js — nếu phần mềm diệt virus chặn `irm | iex` hoặc file `.ps1`, hãy dùng lệnh `npx` ở trên):
+**Windows** (cách dự phòng bằng PowerShell khi chưa có Node.js — `npx` tránh bị chặn script `irm | iex` / `.ps1`, nhưng Smart App Control trên Windows 11 vẫn có thể chặn `agy-byom.exe` chưa được ký Authenticode; xem [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#windows)):
 
 ```powershell
 irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
@@ -64,23 +64,25 @@ irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 
 Tải bản phát hành cho đúng hệ điều hành, **kiểm SHA-256**, cài service nền và phần tích hợp Antigravity, rồi cài plugin. **Trình cài qua npm còn tự thêm `agy-byom` vào PATH và tự tải lại Antigravity đang chạy** (`--no-restart` để bỏ qua bước tải lại). Muốn cập nhật thì chạy lại; cấu hình được giữ nguyên. Có gì lạ? `agy-byom verify`, rồi `agy-byom fix`, rồi `agy-byom report`.
 
+[Privacy policy](PRIVACY.md) · [Code signing policy](docs/CODE_SIGNING.md)
+
 ## Tổng quan
 
-**agy-byom là một plugin cho Antigravity**, dùng đúng cách chính thức dưới dạng sidecar plugin. Nó chạy một gateway cục bộ để đưa API key hoặc gói đăng ký của bạn vào Antigravity App, IDE và CLI: ChatGPT (Free, Plus, Pro), Kiro, Anthropic, và mọi endpoint tương thích OpenAI, OpenAI Responses hay Anthropic, dù là dịch vụ trên mạng hay chạy cục bộ (OpenRouter, DeepSeek, Ollama, LM Studio, vLLM, llama.cpp và nhiều hơn). Nó không động tới model gốc hay tài khoản Google của bạn, và còn mở khóa được tính năng điều phối Orchestrator và `/swarm`. **`agy-byom` không bao giờ patch các file của ứng dụng Antigravity (`Antigravity.app`, `app.asar`, `language_server`)**, mọi thứ chỉ nằm trên `127.0.0.1:24180`, và bản cập nhật vào gọn gàng như một gateway + plugin bên ngoài, không cần build lại ứng dụng.
+**agy-byom là plugin độc lập cho Antigravity, sử dụng gateway cục bộ để kết nối App, IDE và CLI với các model của bạn.** Bạn có thể dùng model cục bộ hoặc tài khoản riêng như ChatGPT, Kiro, Anthropic và các endpoint tương thích OpenAI. Gateway thay đổi cấu hình endpoint và danh sách model, không sửa binary của Google. Mặc định gateway lắng nghe tại `127.0.0.1:24180` và chuyển request tới dịch vụ được chọn.
 
 <p align="center">
-  <img src="docs/images/byom-studio-usage.jpg" alt="Danh sách model Antigravity với các mức thinking của GPT-6-Luna ở bên trái; tab Usage của BYOM Studio hiển thị Minimax, Qwen và 2 tài khoản ChatGPT OAuth kèm thanh quota trực tiếp ở bên phải" width="840" />
+  <img src="docs/images/byom-studio-models-hero.jpg" alt="Danh sách model Antigravity có icon thương hiệu và các mức thinking của MiniMax M3.1 Flash bên trái; tab Models của BYOM Studio kèm công tắc Fast cho ChatGPT bên phải" width="840" />
   <br />
-  <em>Danh sách model với các mức thinking của BYOM (trái) và tab Usage của BYOM Studio kèm quota trực tiếp từng tài khoản ChatGPT (phải).</em>
+  <em>Danh sách model kèm icon thương hiệu và thinking effort (trái); tab Models của BYOM Studio với công tắc bật/tắt tức thì và công tắc Fast cho ChatGPT (phải).</em>
 </p>
 
 ## Vì sao chọn agy-byom?
 
 | | |
 |---|---|
-| **Một lệnh, an toàn mặc định** | Cài và cập nhật có kiểm checksum, giữ nguyên cấu hình. Không gửi gì đi đâu trừ khi bạn chủ động gửi báo cáo. |
+| **Cài đặt** | Kiểm tra checksum và giữ cấu hình khi cập nhật. Báo cáo chẩn đoán không tự gửi đi. |
 | **Sống sót qua các bản cập nhật Antigravity** | Không patch `Antigravity.app`, `app.asar` hay `language_server`: chỉ là shell hook và sidecar plugin chính thức, nên chữ ký code và trình tự cập nhật vẫn chạy bình thường. |
-| **Đăng nhập Google không bị đụng tới** | Token Google OAuth không bao giờ bị đọc, lưu hay trích xuất. Chỉ model của riêng bạn được đưa *vào* ứng dụng chính thức. |
+| **Request gốc** | Gateway có thể chuyển request gốc tới Google kèm header xác thực của client. |
 | **Nhiều provider, giao thức thật** | Anthropic Messages (prompt-cache), OpenAI Chat Completions và Responses, nhóm nhiều tài khoản ChatGPT, Kiro, Gemini và runtime cục bộ như Ollama. |
 | **Mở khóa Orchestrator và `/swarm`, kể cả tài khoản free** | Thêm một Orchestrator chạy bằng model của chính bạn, nên Orchestrator và `/swarm` chạy mà không tốn quota model của Google. [Cách bật](#mở-khóa-orchestrator-và-swarm) |
 | **Biết chỗ nào đang hỏng** | `verify` kiểm cả chuỗi điền danh sách model, cho App lẫn CLI; `fix` và `report` lo phần còn lại. |
@@ -88,7 +90,7 @@ Tải bản phát hành cho đúng hệ điều hành, **kiểm SHA-256**, cài 
 
 ## Mở khóa Orchestrator và `/swarm`
 
-Một số tier tài khoản Antigravity không có model Orchestrator gốc. agy-byom có thể thêm một Orchestrator chạy bằng **model của chính bạn**, nên Orchestrator và `/swarm` chạy trên bất cứ thứ gì bạn đã kết nối, không tốn quota model của Google và không đọc token Google OAuth nào. Tùy chọn này **mặc định tắt**; bật bằng một trong các cách:
+Một số tier tài khoản Antigravity không có model Orchestrator gốc. agy-byom có thể thêm một Orchestrator chạy bằng **model của chính bạn**, nên Orchestrator và `/swarm` chạy trên bất cứ thứ gì bạn đã kết nối, không tốn quota model của Google. Tùy chọn này **mặc định tắt**; bật bằng một trong các cách:
 
 - **BYOM Studio** → *Advanced* → **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, rồi khởi động lại Antigravity.
 - **CLI:** `agy-byom sync-antigravity --unlock-orchestrator` (`=false` để tắt; cũng có trên `agy-byom install`).
@@ -134,7 +136,7 @@ Dán đoạn này cho AI agent của bạn (Claude Code, Codex, Cursor, ...):
 3. **Kiểm tra.** `agy-byom doctor` phải cho thấy gateway đang chạy và `inSync=true`. Nếu báo `agy-byom: command not found`, thêm `~/.local/bin` vào `PATH` (Linux/macOS, [chi tiết macOS](docs/TROUBLESHOOTING_MACOS.md)) hoặc gọi binary bằng đường dẫn đầy đủ.
 4. **Thêm model** *(hỏi nguồn nào: API key, ChatGPT, Kiro hay runtime cục bộ)* bằng các lệnh ở bước 2 bên dưới. Key để trong biến môi trường và truyền bằng `--api-key-env`, không gõ vào lịch sử shell.
 5. **Tải lại Antigravity** *(hỏi)*: thoát hẳn rồi mở lại, vì nó chỉ đọc shell hook lúc khởi động.
-6. **Kiểm tra lại.** `agy-byom verify`. Nếu lỗi, chạy `agy-byom fix`; vẫn lỗi thì `agy-byom report` soạn báo cáo đã che thông tin nhạy cảm. Không gửi gì khi người dùng chưa duyệt, xem [LLM_GUIDE.md](LLM_GUIDE.md).
+6. **Kiểm tra lại.** `agy-byom verify`. Nếu lỗi, chạy `agy-byom fix`; vẫn lỗi thì `agy-byom report` soạn báo cáo đã che thông tin nhạy cảm. Không gửi báo cáo khi người dùng chưa duyệt, xem [LLM_GUIDE.md](LLM_GUIDE.md).
 
 **Cài bằng tay, không dùng script cài đặt** (ví dụ Linux x86-64; chọn file đúng hệ điều hành và CPU ở [Releases](https://github.com/minhdevtry/agy-byom/releases/latest)):
 
@@ -169,7 +171,7 @@ agy-byom serve                                       # gateway ở 127.0.0.1:241
 
 ```bash
 agy-byom status                # trạng thái gateway trực tiếp
-agy-byom doctor                # sức khỏe, trạng thái đồng bộ và thử trực tiếp từng model
+agy-byom doctor                # sức khỏe, trạng thái đồng bộ, đường dẫn config đang dùng và thử trực tiếp từng model
 agy-byom verify                # model của tôi có hiện không? (App và CLI)
 agy-byom fix                   # sửa những gì an toàn để sửa
 agy-byom update                # tự cập nhật có kiểm SHA-256 (giữ cấu hình)
@@ -223,6 +225,33 @@ Tiếp theo chạy `agy-byom verify`. Lệnh này kiểm tra chuỗi đổ model
 
 Lệnh chỉ đọc trạng thái nên không tốn token.
 
+Mỗi mặt bề mặt (surface) nhận đúng **một kết luận**, và kết luận đó giống nhau trong phần chữ và trong `--json`, nên hai bên không thể mâu thuẫn nhau:
+
+| Kết luận | Ý nghĩa |
+|---|---|
+| `PASS` | mặt bề mặt này ổn |
+| `WARNING` | vẫn dùng được, nhưng có điểm đáng lưu ý (ví dụ lệnh `agy` trơn trong shell của bạn không đi qua gateway) |
+| `FAIL` | lỗi đã xác nhận — chỉ kết luận này mới khiến `verify` thoát với mã khác 0 |
+| `SKIPPED` | bước kiểm tra không áp dụng với bản cài này, hoặc không có gì để kiểm tra trên đó |
+| `UNKNOWN` | bước kiểm tra không thể trả lời được, vì không đủ bằng chứng |
+
+`UNKNOWN` cũng không bao giờ là lỗi. Chỉ khi lỗi **đã được xác nhận** thì `verify` mới thoát với mã khác 0, và phần tóm tắt không bao giờ in "All checks passed." khi vẫn còn một mục `SKIPPED` hoặc `UNKNOWN` — nó nói rõ có bao nhiêu bước chưa kiểm chứng được. Một ví dụ về trường hợp không biết: ứng dụng Antigravity chưa hỏi gateway, hoặc không phân giải được thư mục home nên không xem được trạng thái của shell hook.
+
+`--json` báo cáo đúng những kết luận đó, với cùng mức (`PASS`, `WARNING`, `FAIL`, `SKIPPED`, `UNKNOWN`) trong danh sách `components`; phần chữ in chúng ở dạng chữ thường.
+
+Bước kiểm tra không đủ bằng chứng để trả lời được báo là `UNKNOWN` (hoặc `SKIPPED` khi không áp dụng) thay vì bị tính là đạt.
+
+```text
+✓ gateway        pass: running at http://127.0.0.1:24180
+✓ cli-settings   pass: 9 model(s) are in /home/you/.gemini/antigravity-cli/settings.json
+✓ hub-settings   pass: 9 model(s) are in /home/you/.gemini/antigravity/settings.json
+✓ desktop-hook   pass: installed (/home/you/.config/agy-byom/env.sh)
+- ide-settings   skipped: the Antigravity IDE is not installed
+✓ picker         pass: agy lists all 9 enabled model(s) through the gateway
+? app            unknown: Antigravity (language_server) is not running
+! shell          warning: plain `agy` in this shell lists no BYOM model: it does not use the gateway; start it with `agy-byom agy`
+```
+
 ```text
 [Picker (agy CLI)] 1.5.31
   ✓ through the gateway environment: 49 BYOM entries listed, all 9 enabled models found
@@ -236,14 +265,21 @@ Sau đó kiểm hai thứ bạn thực sự nhìn thấy:
 
 Nếu một trong hai không đạt, [FAQ](docs/FAQ.vi.md) giải thích các nguyên nhân thường gặp (model không hiện, `agy` trơn, lỗi từ provider, proxy).
 
+`agy-byom fix` sửa những gì an toàn để sửa. Lệnh **không** ghi đè một file settings của Antigravity đã tồn tại nhưng không phân tích được, hoặc có cấu trúc không như lệnh mong đợi: nó báo rằng file cần bạn tự xử lý (`manual` trong `--json`) thay vì xóa mất thứ bạn đã đặt vào đó.
+
+File settings của Antigravity IDE cũng theo cùng quy tắc: khi chứa một giá trị do bạn tự đặt có chủ ý, agy-byom giữ nguyên và báo thành `WARNING`; còn khi file đã tồn tại nhưng không đọc hay phân tích được, agy-byom không ghi đè nó — bạn phải tự sửa bằng tay.
+
+### Đầu ra dạng máy đọc được
+
+Với `--json`, các lệnh chẩn đoán (`status`, `doctor`, `verify`, `fix`, `check-update`) in ra **đúng một** đối tượng JSON ra stdout — không phải hai, và cũng không phải một đối tượng JSON kèm thêm một dòng lỗi dạng chữ — và thoát với mã khác 0 khi thất bại. Lỗi nằm ngay trong đối tượng đó: `"ok": false`, kèm trường `"error"` khi lệnh không tạo được báo cáo của riêng nó.
+
+`doctor --fix --json` (theo cả hai thứ tự) bị từ chối trước khi chạm vào bất cứ thứ gì — việc sửa và việc báo cáo không thể dùng chung một tài liệu. Hãy chạy `agy-byom fix --json` rồi đến `agy-byom doctor --json`.
+
 ## An toàn tài khoản và Điều khoản Antigravity
 
-Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.google/terms/) cấm các wrapper trích xuất OAuth token Google hoặc mượn quota Antigravity từ bên ngoài client chính thức; việc xử lý vi phạm chỉ giới hạn ở Antigravity / Gemini CLI / Code Assist, không đụng tới tài khoản Google rộng hơn của bạn. `agy-byom` hoạt động theo chiều ngược lại:
+Hãy xem [điều khoản Antigravity](https://antigravity.google/terms/) và điều khoản của provider trước khi bật tích hợp. Dự án độc lập với Google. Tùy chọn Orchestrator thay đổi vai trò model và dữ liệu thử nghiệm mà client nhận được, không nâng cấp gói tài khoản.
 
-- **Chỉ dùng ứng dụng chính thức.** Bạn vẫn làm việc trong App 2.0 / IDE / CLI chính thức. `Antigravity.app`, `app.asar` và `language_server` không bao giờ bị sửa, nên các bản cập nhật chính thức vẫn hoạt động bình thường.
-- **Không đụng token Google.** OAuth token Google không bao giờ bị đọc, lưu hay xuất ra; request Gemini và Claude gốc đi thẳng qua với phiên Antigravity thông thường của bạn.
-- **Model của bạn đi vào, không có gì bị lấy ra.** Nó đưa model của chính bạn *vào* (API key riêng, GPU cục bộ, tài khoản ChatGPT), giảm tải cho quota Google thay vì lấy quota ra ngoài.
-- **Chỉ chạy trên loopback.** Toàn bộ lưu lượng nằm trên loopback (`127.0.0.1:24180`); credential nằm trong file cục bộ quyền `0600`, prompt không bao giờ được ghi log ra đĩa, và `agy-byom uninstall` gỡ mọi thiết lập đã thêm (bản sao lưu `.agy-byom.bak` một lần được giữ lại).
+Gateway không cần lấy thông tin đăng nhập từ kho tài khoản Google. Request gốc có thể đi qua gateway tới Google. Prompt, mã nguồn và kết quả gọi công cụ có thể được gửi tới provider từ xa, kể cả provider dự phòng. Xem [Privacy policy](PRIVACY.md) về dữ liệu cục bộ, kiểm tra cập nhật và gỡ cài đặt.
 
 ## Điểm nổi bật
 
@@ -263,15 +299,21 @@ Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.
 Bấm vào bất kỳ provider nào để xem số request, tỉ lệ trúng cache, độ trễ, token và quota trực tiếp từng tài khoản ChatGPT kèm đếm ngược reset.
 
 <p align="center">
-  <img src="docs/images/byom-studio-usage-gpt.png" alt="Tab Usage của BYOM Studio mở rộng mục ChatGPT Subscription hiển thị 2 tài khoản ChatGPT đã kết nối với thanh quota còn lại 100% và 42% cùng bộ đếm thời gian reset" width="560" />
+  <img src="docs/images/studio-usage.png" alt="Tab Usage của BYOM Studio với dải KPI mở, tỉ lệ cache hit 92.9%, thanh context window và biểu đồ 24h" width="660" />
 </p>
 
 ### BYOM Studio (tab `Models`)
 
-Theme gốc của Antigravity, công tắc bật/tắt tức thì, ô tìm kiếm, probe nhanh và gom nhóm theo provider.
+Thiết kế phẳng ăn theo Antigravity Swarm, công tắc monochrome tức thì, bộ lọc nhanh `All / Enabled / Fast / Off`, toast có nút **`Undo`**, gom nhóm theo provider và công tắc `Fast` tùy chọn cho model ChatGPT OAuth `gpt-*`.
 
 <p align="center">
-  <img src="docs/images/byom-studio-models.png" alt="Tab Models của BYOM Studio hiển thị các model Minimax, Qwen và ChatGPT Subscription kèm công tắc bật/tắt tức thì, nút Test và Configure" width="680" />
+  <img src="docs/images/studio-models.png" alt="Tab Models của BYOM Studio giao diện Swarm-native với bộ lọc nhanh, công tắc Fast và footer trạng thái đồng bộ" width="660" />
+</p>
+
+Với model `gpt-*` dùng ChatGPT OAuth, bật **Fast** để yêu cầu `priority`. Chế độ này có thể tốn thêm quota. Xem **More → Activity**: `Priority` là đã được ưu tiên, `Default` là xử lý thông thường, còn `Unknown` là provider không báo tier. Không thể suy ra tier từ reasoning effort hay thời gian phản hồi.
+
+<p align="center">
+  <img src="docs/images/studio-activity.png" alt="Tab Activity của BYOM Studio hiển thị badge Priority, Default, Unknown kèm Inspector chi tiết bung ngay dưới request" width="660" />
 </p>
 
 ### Model tùy chỉnh trong cả cài đặt Orchestrator và Executor
@@ -279,16 +321,33 @@ Theme gốc của Antigravity, công tắc bật/tắt tức thì, ô tìm kiế
 Chọn bất kỳ model BYOM nào (kèm các mức thinking effort) cho một trong hai slot, ngay cạnh Gemini và Claude gốc.
 
 <p align="center">
-  <img src="docs/images/orchestrator-executor.png" alt="Cài đặt Orchestrator của Antigravity chọn GPT-6-Luna High làm Orchestrator và Qwen 4 Max High làm Executor kèm các lựa chọn mức thinking effort" width="760" />
+  <img src="docs/images/orchestrator-executor-v2.jpg" alt="Cài đặt Orchestrator của Antigravity chọn Qwen 4 Max High làm Orchestrator và MiniMax M3.1 Flash High làm Executor kèm icon thương hiệu" width="660" />
 </p>
 
-### Chạy model tùy chỉnh trong Antigravity Swarm
+<details>
+<summary><strong>Xem thêm ảnh chụp màn hình</strong> (tab Connect, cận cảnh model picker và <code>/swarm</code>)</summary>
+
+#### Kết nối provider & subscription (tab `Connect`)
+
+<p align="center">
+  <img src="docs/images/byom-studio-connect.png" alt="Tab Connect của BYOM Studio hiển thị thêm API provider, pool đa tài khoản ChatGPT OAuth và đăng nhập Kiro (đã ẩn email tài khoản)" width="620" />
+</p>
+
+#### Cận cảnh model picker
+
+<p align="center">
+  <img src="docs/images/model-picker-icons.png" alt="Danh sách model Antigravity hiển thị model Gemini và Claude gốc cùng Orchestrator, MiniMax, Qwen và GPT kèm icon thương hiệu" width="320" />
+</p>
+
+#### Chạy model tùy chỉnh trong Antigravity Swarm
 
 Dùng model BYOM như `byom/gpt-6-luna` bên trong `/swarm` song song với các worker Orchestrator gốc.
 
 <p align="center">
   <img src="docs/images/swarm-byom.png" alt="Panel Swarm của Antigravity hiển thị coordinator byom/gpt-6-luna đang chạy cùng các worker gemini-pro-orchestrator-neon" width="720" />
 </p>
+
+</details>
 
 ## Cài đặt & cập nhật
 
@@ -357,9 +416,10 @@ Mọi lệnh đều có tiền tố `agy-byom`:
 | `export-config` / `import-config` | Xuất cấu hình đã ẩn bí mật (JSON/base64); nhập theo chế độ merge hoặc replace |
 | `test-tools --provider <id>` | Kiểm tra function calling theo đúng định dạng tool của Antigravity |
 | `chatgpt <login\|status\|models\|use\|logout>` | Quản lý tài khoản ChatGPT OAuth, xoay vòng pool và model |
+| `env [--shell sh\|bash\|zsh\|fish\|powershell] [--json]` | Xuất biến môi trường cho `agy` (Bash: `eval "$(agy-byom env --shell bash)"`). Dùng shell riêng vì lệnh đặt `GOOGLE_API_KEY` thành giá trị cục bộ và không xóa `GEMINI_API_KEY` có sẵn. |
 | `agy [--model ...]` | Phiên `agy` CLI tách biệt, định tuyến qua gateway |
 | `sync-antigravity [--remove] [--unlock-orchestrator] [--vscode]` | Áp dụng hoặc gỡ tích hợp trên App 2.0, IDE và CLI |
-| `status` / `doctor [--json] [--no-picker]` / `verify [--json]` / `check-update` | Trạng thái chạy, probe upstream, kiểm tra danh sách model của agy và kiểm tra cập nhật |
+| `status` / `doctor [--json] [--no-picker] [--fix]` / `verify [--json]` / `fix [--json]` / `check-update` | Trạng thái chạy, probe upstream, kiểm tra danh sách model của agy, sửa những gì an toàn và kiểm tra cập nhật |
 | `update [--check] [--yes] [--force] [--repo owner/repo] [--json]` | Tự cập nhật có xác minh SHA-256, làm mới plugin và khởi động lại dịch vụ |
 | `install` / `uninstall [--purge]` / `install-plugin` | Quản lý dịch vụ, tích hợp và plugin Studio |
 | `mcp` | MCP server stdio hoàn toàn chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`) |
@@ -444,7 +504,8 @@ Muốn góp mặt? Đọc [Tự build từ mã nguồn & đóng góp](#tự-buil
 - [ThucVan](https://github.com/ThucVan) — fallback CloudCode sang host phụ khi gặp `429` ([PR #39](https://github.com/minhdevtry/agy-byom/pull/39))
 - [GoodlPlus](https://github.com/GoodlPlus) — giữ chữ ký tool call của Gemini qua Chat Completions ([PR #41](https://github.com/minhdevtry/agy-byom/pull/41))
 - [G0-0000](https://github.com/G0-0000) — cờ reasoning/effort cho `add-provider` ([PR #43](https://github.com/minhdevtry/agy-byom/pull/43)), `customModels` dạng object theo nhãn cho agy 1.5.30+ ([PR #49](https://github.com/minhdevtry/agy-byom/pull/49)) và các mức thinking OpenAI mở rộng ([PR #44](https://github.com/minhdevtry/agy-byom/pull/44))
-- [merterenturkucu](https://github.com/merterenturkucu) — icon thương hiệu và provider trong model picker ([PR #81](https://github.com/minhdevtry/agy-byom/pull/81))
+- [merterenturkucu](https://github.com/merterenturkucu) — icon thương hiệu và provider trong model picker ([PR #81](https://github.com/minhdevtry/agy-byom/pull/81)); ChatGPT OAuth Fast mode ([PR #92](https://github.com/minhdevtry/agy-byom/pull/92))
+- [tutamdev](https://github.com/tutamdev) — Windows first-model fix and testing ([PR #93](https://github.com/minhdevtry/agy-byom/pull/93))
 - [JIUSHIQINGSHAN](https://github.com/JIUSHIQINGSHAN) — đề xuất cho transport upstream theo `HTTP_PROXY` và test hồi quy ([PR #38](https://github.com/minhdevtry/agy-byom/pull/38))
 - [khoalx18](https://github.com/khoalx18) — chẩn đoán lỗi `MissingSessionID` của OpenCode Go ([Issue #31](https://github.com/minhdevtry/agy-byom/issues/31))
 - [NVUAcademy](https://github.com/NVUAcademy) — chẩn đoán lỗi trình cài trên Windows PowerShell 5.1 ([Issue #34](https://github.com/minhdevtry/agy-byom/issues/34))

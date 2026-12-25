@@ -10,8 +10,8 @@ Ghi chú riêng từng hệ điều hành: [TROUBLESHOOTING_MACOS.md](TROUBLESHO
 
 ### Trong Antigravity App hoặc IDE
 
-0. Chạy `agy-byom fix` để tự sửa những gì an toàn để sửa, rồi `agy-byom verify` (cả hai cần agy-byom v1.5.7 trở lên; riêng `verify` có từ v1.5.6). Với App và IDE, lệnh cho biết `language_server` đang chạy có nhận URL gateway không (Linux), nó có hỏi gateway danh sách model không, Google có trả lời không và đã thêm bao nhiêu mục BYOM; với CLI thì hỏi thẳng `agy models`. Lệnh in ra cách sửa có khả năng nhất.
-1. Chạy `agy-byom doctor` và đọc các dòng `[Antigravity ...]`. `pending=0` và `inSync=true` nghĩa là settings đã áp dụng. Nếu `pending` lớn hơn 0, chạy `agy-byom sync-antigravity`.
+0. Chạy `agy-byom fix` để tự sửa những gì an toàn để sửa, rồi `agy-byom verify` (cả hai cần agy-byom v1.5.7 trở lên; riêng `verify` có từ v1.5.6). Với App và IDE, lệnh cho biết `language_server` đang chạy có nhận URL gateway không (Linux), nó có hỏi gateway danh sách model không, Google có trả lời không và đã thêm bao nhiêu mục BYOM; với CLI thì hỏi thẳng `agy models`. Lệnh in ra cách sửa có khả năng nhất. Mỗi bề mặt nhận đúng một kết luận — `PASS`, `WARNING`, `FAIL`, `SKIPPED` hoặc `UNKNOWN` — và chỉ khi kết luận `FAIL` đã được xác nhận thì lệnh mới thoát với mã khác 0; bước kiểm tra không đủ bằng chứng được báo là `UNKNOWN` chứ không phải là đạt.
+1. Chạy `agy-byom doctor` và đọc các dòng `[Antigravity ...]`. `pending=0` và `inSync=true` nghĩa là settings đã áp dụng. Nếu `pending` lớn hơn 0, chạy `agy-byom sync-antigravity`. Khi gateway đang chạy, doctor còn hiện file config mà CLI đọc (`[Config Vault]`) bên cạnh file mà gateway báo (`[Gateway Vault]`); khi chúng khác nhau, doctor sẽ cảnh báo, vì gateway lúc đó phục vụ một danh sách model khác. Trên Linux, hãy chạy lại `agy-byom install` để unit systemd trỏ về cùng thư mục.
 2. Kiểm tra model đã bật và không bị ẩn: `agy-byom settings` liệt kê các model ẩn, `agy-byom settings --unhide <provider>/<model>` cho hiện lại. Model ẩn vẫn route được nhưng không bao giờ xuất hiện trong danh sách chọn.
 3. Thoát hẳn Antigravity rồi mở lại. Reload cửa sổ là chưa đủ, vì shell hook chỉ được đọc khi ứng dụng khởi động.
 4. Mở Antigravity từ launcher trên desktop hoặc từ terminal mới mở sau khi cài. Người dùng macOS xem [TROUBLESHOOTING_MACOS.md, mục 4](TROUBLESHOOTING_MACOS.md#4-antigravity-ide-29-requests-are-not-routed-stale-shell-hook).
@@ -84,7 +84,7 @@ GitHub giới hạn số lần gọi API ẩn danh theo từng địa chỉ IP. 
 
 ### agy-byom có thay đổi bản cài Antigravity của tôi không? Gỡ thế nào?
 
-Nó không bao giờ patch file của Antigravity. Nó chỉ ghi mục model vào các file `settings.json` của Antigravity, một shell hook và một thư mục plugin. `agy-byom uninstall` hoàn tác tất cả, còn `agy-byom uninstall --purge` xóa thêm vault, dữ liệu telemetry và plugin. Vị trí file mặc định theo từng hệ điều hành có trong [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
+Nó không bao giờ patch file của Antigravity. Nó chỉ ghi mục model vào các file `settings.json` của Antigravity, một shell hook và một thư mục plugin. `agy-byom uninstall` hoàn tác tất cả, còn `agy-byom uninstall --purge` xóa thêm vault, dữ liệu telemetry và plugin. Lệnh báo cáo đúng những gì đã xảy ra: nếu không dừng được service, hoặc không dọn được settings của Antigravity, lệnh thất bại và không xóa gì nhạy cảm; và nếu settings của IDE vẫn còn giá trị do bạn tự đặt, uninstall sẽ nói rõ nó còn lại gì thay vì báo đã gỡ sạch. `--purge` chỉ xóa thư mục `.../agy-byom` dạng tuyệt đối, đã sạch, không có symlink nào trong đường dẫn, và kiểm tra cả hai mục tiêu trước khi xóa bất cứ thứ gì. Vị trí file mặc định theo từng hệ điều hành có trong [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ## Vẫn chưa được?
 

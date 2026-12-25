@@ -56,7 +56,7 @@ npx -y agy-byom@latest install
 curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
 ```
 
-**Windows**（未安装 Node.js 时的 PowerShell 备选 — 若杀毒软件拦截 `irm | iex` 或 `.ps1` 脚本，请直接使用上方的 `npx` 安装命令）：
+**Windows**（未安装 Node.js 时的 PowerShell 备选 — `npx` 可避免拦截 `irm | iex` / `.ps1` 脚本，但在 Windows 发行版完成 Authenticode 签名之前，Windows 11 智能应用控制仍可能拦截未签名的 `agy-byom.exe`；详见 [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#windows)）：
 
 ```powershell
 irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
@@ -64,23 +64,25 @@ irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 
 它会下载适合你系统的发行版，**校验其 SHA-256**，配置后台服务和 Antigravity 集成，并安装插件。**npm 安装器还会把 `agy-byom` 加入 PATH，并自动重新加载正在运行的 Antigravity**（加 `--no-restart` 可跳过重新加载）。再次运行即可更新，配置会保留。遇到问题？依次运行 `agy-byom verify`、`agy-byom fix`、`agy-byom report`。
 
+[Privacy policy](PRIVACY.md) · [Code signing policy](docs/CODE_SIGNING.md)
+
 ## 功能简介
 
-**agy-byom 是一个 Antigravity 插件**，以官方支持的 sidecar 插件方式使用。它在本地运行一个网关，把你的 API key 或订阅带进 Antigravity 的 App、IDE 和 CLI：ChatGPT（Free、Plus、Pro）、Kiro、Anthropic，以及任意 OpenAI 兼容、OpenAI Responses 或 Anthropic 兼容的端点，云端或本地均可（OpenRouter、DeepSeek、Ollama、LM Studio、vLLM、llama.cpp 等）。它不会动原生模型，也不会动你的 Google 账号，还可以解锁 Orchestrator 和 `/swarm` 功能。**`agy-byom` 从不修补 Antigravity 的应用文件（`Antigravity.app`、`app.asar`、`language_server`）**，所有流量都留在 `127.0.0.1:24180`，并以外部网关 + 插件的形式干净地更新，无需重新构建应用。
+**agy-byom 是一款独立的 Antigravity 插件，通过本地网关为 App、IDE 和 CLI 接入模型。** 可接入本地模型或自己的 ChatGPT、Kiro、Anthropic 账号和兼容 OpenAI 的服务。网关调整端点设置和模型列表，不修改 Google 二进制文件。默认监听 `127.0.0.1:24180`，并将请求转发至所选服务。
 
 <p align="center">
-  <img src="docs/images/byom-studio-usage.jpg" alt="左侧为带 GPT-6-Luna 思考强度选项的 Antigravity 模型选择器，右侧为 BYOM Studio 的 Usage 标签页，显示 Minimax、Qwen 和两个 ChatGPT OAuth 账号的实时配额条" width="840" />
+  <img src="docs/images/byom-studio-models-hero.jpg" alt="左侧为带品牌图标和 MiniMax M3.1 Flash 思考强度选项的 Antigravity 模型选择器，右侧为带 ChatGPT Fast 开关的 BYOM Studio Models 标签页" width="840" />
   <br />
-  <em>带 BYOM 思考强度的模型选择器（左），以及显示各 ChatGPT 账号实时配额的 BYOM Studio Usage 标签页（右）。</em>
+  <em>带品牌图标与思考强度的模型选择器（左）和带即时开关与 ChatGPT Fast 开关的 BYOM Studio Models 标签页（右）。</em>
 </p>
 
 ## 为什么选择 agy-byom？
 
 | | |
 |---|---|
-| **一条命令，默认安全** | 安装和更新都经过校验和验证，并保留你的配置。除非你主动选择发送报告，否则不会向任何地方发送数据。 |
+| **安装** | 校验下载并在更新时保留配置。诊断报告不会自动提交。 |
 | **Antigravity 更新后依然可用** | 不修补 `Antigravity.app`、`app.asar` 或 `language_server`：只用一个 shell hook 和一个官方 sidecar 插件，代码签名和自动更新都照常工作。 |
-| **不碰你的 Google 登录** | 从不读取、存储或提取 Google OAuth token。只是把你自己的模型*带进*官方客户端。 |
+| **原生请求** | 网关可将原生请求连同客户端身份验证标头转发给 Google。 |
 | **多家服务商，真实协议** | Anthropic Messages（支持 prompt-cache 断点）、OpenAI Chat Completions 和 Responses、多账号 ChatGPT 池、Kiro、Gemini，以及 Ollama 等本地运行时。 |
 | **解锁 Orchestrator 和 `/swarm`，免费档也可以** | 添加一个由你自己的模型驱动的 Orchestrator，让 Orchestrator 和 `/swarm` 工作流无需消耗 Google 模型配额。[如何开启](#解锁-orchestrator-和-swarm) |
 | **告诉你哪里出了问题** | `verify` 会检查为模型选择器提供数据的整条链路，App 和 CLI 都覆盖；之后交给 `fix` 和 `report` 处理。 |
@@ -88,7 +90,7 @@ irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 
 ## 解锁 Orchestrator 和 `/swarm`
 
-部分 Antigravity 账号档位没有原生 Orchestrator 模型。agy-byom 可以添加一个由**你自己的模型**驱动的 Orchestrator，让 Orchestrator 和 `/swarm` 跑在你接入的任何模型上，不消耗 Google 模型配额，也不读取任何 Google OAuth token。该功能**默认关闭**，可用以下任一方式开启：
+部分 Antigravity 账号档位没有原生 Orchestrator 模型。agy-byom 可以添加一个由**你自己的模型**驱动的 Orchestrator，让 Orchestrator 和 `/swarm` 跑在你接入的任何模型上，不消耗 Google 模型配额。该功能**默认关闭**，可用以下任一方式开启：
 
 - **BYOM Studio** → *Advanced* → **Unlock Orchestrator mode (free tiers)** → *Save & Apply*，然后重启 Antigravity。
 - **CLI：** `agy-byom sync-antigravity --unlock-orchestrator`（`=false` 为关闭；`agy-byom install` 也支持该参数）。
@@ -134,7 +136,7 @@ Read https://github.com/minhdevtry/agy-byom and install it on this machine, then
 3. **检查。** `agy-byom doctor` 应显示网关正在运行且 `inSync=true`。如果出现 `agy-byom: command not found`，把 `~/.local/bin` 加入 `PATH`（Linux/macOS，[macOS 详情](docs/TROUBLESHOOTING_MACOS.md)），或用完整路径调用该二进制。
 4. **添加模型** *（询问来源：API key、ChatGPT 订阅、Kiro 还是本地运行时）*，使用下方第 2 步中的命令。key 放在环境变量里，通过 `--api-key-env` 传入，绝不直接输入到 shell 历史中。
 5. **重新加载 Antigravity** *（询问）*：完全退出后重新打开，因为它只在启动时读取 shell hook。
-6. **验证。** 运行 `agy-byom verify`。失败时运行 `agy-byom fix`；仍然失败的话，`agy-byom report` 会生成一份脱敏报告。未经用户批准不会发送任何内容，见 [LLM_GUIDE.md](LLM_GUIDE.md)。
+6. **验证。** 运行 `agy-byom verify`。失败时运行 `agy-byom fix`；仍然失败的话，`agy-byom report` 会生成一份脱敏报告。未经用户批准不要发送报告，见 [LLM_GUIDE.md](LLM_GUIDE.md)。
 
 **不用安装脚本，手动安装**（以 Linux x86-64 为例；请从 [Releases](https://github.com/minhdevtry/agy-byom/releases/latest) 选择适合你系统和 CPU 的文件）：
 
@@ -238,12 +240,9 @@ agy-byom detect-local --add --sync
 
 ## 账号安全与 Antigravity 条款
 
-[Antigravity 附加条款](https://antigravity.google/terms/)第 6 节禁止在官方客户端之外提取 Google OAuth token 或借用 Antigravity 配额的封装工具；相关处罚仅限于 Antigravity / Gemini CLI / Code Assist，不涉及你更广泛的 Google 账号。`agy-byom` 的方向正好相反：
+启用集成前请查看 [Antigravity 条款](https://antigravity.google/terms/) 和服务商协议。本项目独立于 Google。可选的 Orchestrator 模式会调整客户端收到的模型角色和实验数据，不会变更订阅。
 
-- **只用官方客户端。** 你始终在官方 App 2.0 / IDE / CLI 中工作。`Antigravity.app`、`app.asar` 和 `language_server` 从不被修改，官方更新照常可用。
-- **不碰 Google token。** 从不读取、存储或导出 Google OAuth token；原生 Gemini 和 Claude 请求会携带你的正常会话直接透传。
-- **只把你的模型带进来，不往外拿。** 它把你自己的模型*带进来*（API key、本地 GPU、ChatGPT 账号），减轻你的 Google 配额负担，而不是从中抽取配额。
-- **仅限本机回环。** 所有流量都留在回环地址（`127.0.0.1:24180`）；凭据保存在权限为 `0600` 的本地文件中，提示词从不写入磁盘日志，`agy-byom uninstall` 会移除它添加的所有设置（保留一次性的 `.agy-byom.bak` 备份）。
+网关无需从 Google 账号存储中提取凭据，但原生请求可经网关转发至 Google。提示词、代码和工具结果可能发送至远程服务商，包括备用服务商。有关本地存储、更新检查和卸载，请参阅 [Privacy policy](PRIVACY.md)。
 
 ## 功能亮点
 
@@ -263,15 +262,21 @@ agy-byom detect-local --add --sync
 点击任一服务商，即可查看请求、缓存命中率、延迟、token，以及带重置倒计时的各 ChatGPT 账号实时配额。
 
 <p align="center">
-  <img src="docs/images/byom-studio-usage-gpt.png" alt="BYOM Studio Usage 标签页展开 ChatGPT Subscription，显示两个已连接的 ChatGPT 账号，剩余配额分别为 100% 和 42%，并带有重置计时" width="560" />
+  <img src="docs/images/studio-usage.png" alt="BYOM Studio Usage 标签页，展示开放式 KPI 栏、92.9% 缓存命中率、上下文窗口与 24 小时流量缓存图" width="660" />
 </p>
 
 ### BYOM Studio（`Models` 标签页）
 
-原生 Antigravity 主题、即时开关、搜索、快速探测，以及按服务商分组。
+采用贴近 Antigravity Swarm 的开放式平面设计，配备单色即时开关、`All / Enabled / Fast / Off` 快捷筛选、带 **`Undo`** 的提示条、按服务商分组，以及面向 ChatGPT OAuth `gpt-*` 模型的可选 `Fast` 开关。
 
 <p align="center">
-  <img src="docs/images/byom-studio-models.png" alt="BYOM Studio Models 标签页，显示 Minimax、Qwen 和 ChatGPT Subscription 的模型，带即时开关、Test 和 Configure 按钮" width="680" />
+  <img src="docs/images/studio-models.png" alt="Swarm 原生风格的 BYOM Studio Models 标签页，包含快捷筛选、Fast 开关与底部同步状态栏" width="660" />
+</p>
+
+对于使用 ChatGPT OAuth 的 `gpt-*` 模型，**Fast** 会请求 `priority`，可能消耗更多配额。在 **More → Activity** 中，`Priority` 表示已获优先处理，`Default` 表示标准处理，`Unknown` 表示服务端未报告 tier。不能根据推理强度或响应时间判断 tier。
+
+<p align="center">
+  <img src="docs/images/studio-activity.png" alt="BYOM Studio Activity 视图，显示 Priority、Default 与 Unknown 徽章以及展开的请求详情面板" width="660" />
 </p>
 
 ### 在 Orchestrator 和 Executor 设置中使用自定义模型
@@ -279,16 +284,33 @@ agy-byom detect-local --add --sync
 任一位置都可以选择任意 BYOM 模型（带思考强度级别），与原生 Gemini 和 Claude 并列。
 
 <p align="center">
-  <img src="docs/images/orchestrator-executor.png" alt="Antigravity Orchestrator 设置，Orchestrator 选择 GPT-6-Luna High，Executor 选择 Qwen 4 Max High，并显示思考强度选项" width="760" />
+  <img src="docs/images/orchestrator-executor-v2.jpg" alt="Antigravity Orchestrator 设置，Orchestrator 选择 Qwen 4 Max High，Executor 选择 MiniMax M3.1 Flash High，带品牌图标" width="660" />
 </p>
 
-### 在 Antigravity Swarm 中运行自定义模型
+<details>
+<summary><strong>更多截图</strong>（Connect 标签页、模型选择器特写与 <code>/swarm</code>）</summary>
+
+#### 连接服务商与订阅（`Connect` 标签页）
+
+<p align="center">
+  <img src="docs/images/byom-studio-connect.png" alt="BYOM Studio Connect 标签页，显示 API 服务商、ChatGPT OAuth 多账号池与 Kiro 登录（已遮蔽账号邮箱）" width="620" />
+</p>
+
+#### 模型选择器特写
+
+<p align="center">
+  <img src="docs/images/model-picker-icons.png" alt="Antigravity 模型选择器特写，并列显示原生 Gemini、Claude 与带品牌图标的 Orchestrator、MiniMax、Qwen 和 GPT 模型" width="320" />
+</p>
+
+#### 在 Antigravity Swarm 中运行自定义模型
 
 在 `/swarm` 中使用 `byom/gpt-6-luna` 等 BYOM 模型，与原生 Orchestrator worker 协同工作。
 
 <p align="center">
   <img src="docs/images/swarm-byom.png" alt="Antigravity Swarm 面板，显示 byom/gpt-6-luna 协调者与 gemini-pro-orchestrator-neon worker 一同运行" width="720" />
 </p>
+
+</details>
 
 ## 安装与更新
 
@@ -357,6 +379,7 @@ agy-byom import-config --file config-export.json --mode merge --sync
 | `export-config` / `import-config` | 导出脱敏的 JSON/base64；以合并或替换方式导入 |
 | `test-tools --provider <id>` | 按 Antigravity 的工具格式验证 function calling |
 | `chatgpt <login\|status\|models\|use\|logout>` | 管理 ChatGPT OAuth 账号、账号池轮换和模型 |
+| `env [--shell sh\|bash\|zsh\|fish\|powershell] [--json]` | 为 `agy` 输出环境变量（Bash：`eval "$(agy-byom env --shell bash)"`）。请使用独立终端；命令会将 `GOOGLE_API_KEY` 设为本地占位符，不会清除已有的 `GEMINI_API_KEY`。 |
 | `agy [--model ...]` | 经网关路由的独立 `agy` CLI 会话 |
 | `sync-antigravity [--remove] [--unlock-orchestrator] [--vscode]` | 在 App 2.0、IDE 和 CLI 上应用或移除集成 |
 | `status` / `doctor [--json] [--no-picker]` / `verify [--json]` / `check-update` | 实时状态、上游探测、agy 模型选择器检查和更新检查 |
@@ -444,7 +467,8 @@ make cross              # 交叉编译发行版二进制 + SHA256SUMS.txt，输�
 - [ThucVan](https://github.com/ThucVan) — CloudCode `429` fallback to the secondary host ([PR #39](https://github.com/minhdevtry/agy-byom/pull/39))
 - [GoodlPlus](https://github.com/GoodlPlus) — Gemini tool-call signatures over Chat Completions ([PR #41](https://github.com/minhdevtry/agy-byom/pull/41))
 - [G0-0000](https://github.com/G0-0000) — `add-provider` reasoning/effort flags ([PR #43](https://github.com/minhdevtry/agy-byom/pull/43)), label-keyed `customModels` for agy 1.5.30+ ([PR #49](https://github.com/minhdevtry/agy-byom/pull/49)) and extended OpenAI thinking efforts ([PR #44](https://github.com/minhdevtry/agy-byom/pull/44))
-- [merterenturkucu](https://github.com/merterenturkucu) — brand and provider icons in the model picker ([PR #81](https://github.com/minhdevtry/agy-byom/pull/81))
+- [merterenturkucu](https://github.com/merterenturkucu) — brand and provider icons in the model picker ([PR #81](https://github.com/minhdevtry/agy-byom/pull/81)); ChatGPT OAuth Fast mode ([PR #92](https://github.com/minhdevtry/agy-byom/pull/92))
+- [tutamdev](https://github.com/tutamdev) — Windows first-model fix and testing ([PR #93](https://github.com/minhdevtry/agy-byom/pull/93))
 - [JIUSHIQINGSHAN](https://github.com/JIUSHIQINGSHAN) — `HTTP_PROXY` upstream transport proposal and regression test ([PR #38](https://github.com/minhdevtry/agy-byom/pull/38))
 - [khoalx18](https://github.com/khoalx18) — OpenCode Go `MissingSessionID` diagnosis ([Issue #31](https://github.com/minhdevtry/agy-byom/issues/31))
 - [NVUAcademy](https://github.com/NVUAcademy) — Windows PowerShell 5.1 installer diagnosis ([Issue #34](https://github.com/minhdevtry/agy-byom/issues/34))

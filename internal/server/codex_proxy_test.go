@@ -421,3 +421,127 @@ func TestProviderTestToolsCodex(t *testing.T) {
 		t.Fatalf("codex tools payload must omit parallel_tool_calls: %v", p)
 	}
 }
+
+func TestChatGPTFastMode(t *testing.T) {
+	cap := &codexCapture{}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { cap.record(r); codexSSE(w, "OK") }))
+	defer backend.Close()
+	srv := newCodexTestServer(t, newFakeSIWCIssuer(t), backend.URL)
+	for _, on := range []bool{false, true, false} {
+		cfg := srv.store.Get()
+		cfg.Providers[0].FastMode = on
+		if _, err := srv.store.UpdateFromAPI(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.store.Load(); err != nil {
+			t.Fatal(err)
+		}
+		target := codexTestTarget(srv)
+		if target.Provider.FastMode != on {
+			t.Fatal("Fast mode not persisted")
+		}
+		var req protocol.GeminiRequest
+		if err := json.Unmarshal([]byte(siwcTestBody), &req); err != nil {
+			t.Fatal(err)
+		}
+		_, _, _, _, _, err := srv.executeResponsesTarget(context.Background(), httptest.NewRecorder(), srv.store.Get(), &req, target, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cap.mu.Lock()
+		v, exists := cap.payloads[len(cap.payloads)-1]["service_tier"]
+		cap.mu.Unlock()
+		if exists != on || (on && v != "priority") {
+			t.Fatalf("Fast %v got %v", on, v)
+		}
+		if chatGPTTier(target.Provider, "other") != "" {
+			t.Fatal("non-GPT model affected")
+		}
+		target.Provider.AuthType = "bearer"
+		if chatGPTTier(target.Provider, "gpt-test") != "" {
+			t.Fatal("API key affected")
+		}
+	}
+}
+
+func TestResponsesActivityTiers(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, requested, actual string
+		jsonBody                        bool
+	}{
+		{"live downgrade", "streamGenerateContent", "priority", "default", false},
+		{"buffered priority", "generateContent", "priority", "priority", false},
+		{"missing final tier", "streamGenerateContent", "priority", "", false},
+		{"unary without fast mode", "generateContent", "", "default", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				obj := `{"id":"resp_test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]`
+				if tc.actual != "" {
+					obj += fmt.Sprintf(`,"service_tier":%q`, tc.actual)
+				}
+				obj += "}"
+				if tc.jsonBody {
+					io.WriteString(w, obj)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_test\",\"service_tier\":\"priority\"}}\n\n")
+				fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\ndata: [DONE]\n\n", obj)
+			}))
+			defer backend.Close()
+			srv := newCodexTestServer(t, newFakeSIWCIssuer(t), backend.URL)
+			cfg := srv.store.Get()
+			cfg.Providers[0].FastMode = tc.requested != ""
+			if err := srv.store.Save(cfg); err != nil {
+				t.Fatal(err)
+			}
+			rec := postGenerate(t, srv, "gpt-test", tc.action)
+			recent := srv.telemetry.Summary(1).RecentRequests
+			if rec.Code != http.StatusOK || len(recent) != 1 {
+				t.Fatalf("HTTP %d: %s, activity: %+v", rec.Code, rec.Body, recent)
+			}
+			raw, err := json.Marshal(recent[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var event map[string]any
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]string{"requestedTier": tc.requested, "actualTier": tc.actual} {
+				if got, ok := event[key]; ok != (want != "") || ok && got != want {
+					t.Errorf("%s = %v, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestResponsesActivityTierDoesNotFollowFallback(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer fallback.Close()
+	srv := newCodexTestServer(t, newFakeSIWCIssuer(t), primary.URL)
+	cfg := srv.store.Get()
+	cfg.Providers[0].FastMode = true
+	cfg.Providers = append(cfg.Providers, openAICompatProvider("backup", "m-backup", fallback.URL))
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"backup/m-backup"}
+	if err := srv.store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	rec := postGenerate(t, srv, "gpt-test", "generateContent")
+	recent := srv.telemetry.Summary(2).RecentRequests
+	if rec.Code != http.StatusOK || len(recent) != 2 {
+		t.Fatalf("HTTP %d: %s, activity: %+v", rec.Code, rec.Body, recent)
+	}
+	if recent[1].RequestedTier != "priority" || recent[1].ActualTier != "" || recent[0].RequestedTier != "" || recent[0].ActualTier != "" {
+		t.Fatalf("unexpected tiers across attempts: %+v", recent)
+	}
+}

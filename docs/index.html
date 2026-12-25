@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agy-byom — Antigravity Plugin</title>
+  <meta name="description" content="Independent open-source plugin for Google Antigravity backed by a local gateway. Use your own API keys, subscriptions, and local models in Antigravity App, IDE, and CLI." />
+  <link rel="icon" href="images/logo.png" type="image/png" />
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f7f7f8;
+      --surface: #ffffff;
+      --surface-2: #eff0f2;
+      --border: rgba(0, 0, 0, 0.09);
+      --border-strong: rgba(0, 0, 0, 0.17);
+      --fg: #1d1f21;
+      --fg-2: #3d4348;
+      --muted: #59636d;
+      --ok: #3e7a2f;
+      --ok-soft: rgba(62, 122, 47, 0.1);
+      --warn-bg: #fff8e1;
+      --warn-border: rgba(160, 120, 0, 0.35);
+      --warn-fg: #5c4300;
+      --btn-primary-bg: #1d1f21;
+      --btn-primary-fg: #f7f7f8;
+      --link: #0969da;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --r: 10px;
+      --r-sm: 7px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --bg: #141517;
+        --surface: #1b1d21;
+        --surface-2: #22252a;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.18);
+        --fg: #e8eaed;
+        --fg-2: #c4c9d0;
+        --muted: #9299a3;
+        --ok: #6ea862;
+        --ok-soft: rgba(110, 168, 98, 0.14);
+        --warn-bg: rgba(188, 161, 54, 0.12);
+        --warn-border: rgba(202, 180, 62, 0.36);
+        --warn-fg: #e8d98b;
+        --btn-primary-bg: #e8eaed;
+        --btn-primary-fg: #141517;
+        --link: #6ab0f3;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html {
+      scroll-behavior: smooth;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      font-size: 15.5px;
+      line-height: 1.62;
+      color: var(--fg);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      caret-color: var(--fg);
+    }
+    ::selection { background: color-mix(in srgb, var(--fg) 16%, transparent); }
+    :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 4px; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
+    a { color: var(--link); text-decoration: none; text-underline-offset: 3px; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+
+    /* Swarm-native quiet sticky header */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      min-height: 54px;
+      padding: 8px 0;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.015em;
+      color: var(--fg);
+    }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 26px; height: 26px; border-radius: 6px; }
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 18px;
+      font-size: 14px;
+    }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--fg); text-decoration: none; }
+
+    /* Hero */
+    .hero { padding: 54px 0 32px; }
+    .hero-head {
+      max-width: 720px;
+      margin: 0 auto 32px;
+      text-align: center;
+    }
+    .hero-logo {
+      width: 76px;
+      height: 76px;
+      border-radius: 16px;
+      margin: 0 auto 18px;
+      display: block;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(2.1rem, 4.8vw, 3.1rem);
+      line-height: 1.08;
+      letter-spacing: -0.03em;
+      font-weight: 700;
+      text-wrap: balance;
+    }
+    .lead {
+      max-width: 60ch;
+      margin: 0 auto 24px;
+      font-size: clamp(1rem, 1.9vw, 1.1rem);
+      color: var(--fg-2);
+    }
+    .actions {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 40px;
+      padding: 0 18px;
+      border-radius: var(--r-sm);
+      font-weight: 600;
+      font-size: 14.5px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--fg);
+      transition: background-color 0.14s ease, transform 0.1s ease;
+    }
+    .btn:hover { background: var(--surface-2); text-decoration: none; }
+    .btn:active { transform: translateY(0.5px); }
+    .btn-primary {
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-fg);
+      border-color: transparent;
+    }
+    .btn-primary:hover { opacity: 0.9; background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
+    /* Hero one-shot install box */
+    .hero-install {
+      max-width: 640px;
+      margin: 22px auto 0;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r);
+      overflow: hidden;
+      text-align: left;
+    }
+    .hi-tabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      flex-wrap: wrap;
+    }
+    .hi-tab-list { display: flex; gap: 4px; flex-wrap: wrap; }
+    .hi-tab {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .hi-tab:hover { color: var(--fg); }
+    .hi-tab.active { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+    .hi-body {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+    }
+    .hi-cmd {
+      flex: 1;
+      min-width: 0;
+      overflow-x: auto;
+      white-space: nowrap;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      color: var(--fg);
+    }
+    .hi-copy {
+      flex: none;
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-fg);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hi-copy:hover { opacity: 0.9; }
+    .hero-meta {
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Figures */
+    figure.shot {
+      margin: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r);
+      overflow: hidden;
+    }
+    figure.shot img { display: block; width: 100%; height: auto; }
+    figure.shot figcaption {
+      padding: 10px 14px;
+      font-size: 13.5px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    figure.shot figcaption strong { color: var(--fg); font-weight: 600; }
+
+    /* Sections */
+    section { padding: 48px 0 8px; }
+    h2 {
+      margin: 0 0 16px;
+      font-size: 1.5rem;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      font-weight: 650;
+      text-wrap: balance;
+    }
+    .section-lead {
+      max-width: 66ch;
+      margin: -6px 0 22px;
+      color: var(--fg-2);
+    }
+
+    /* Open hairline feature columns */
+    .features {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 24px 32px;
+      padding: 22px 0 6px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .feature h3 { margin: 0 0 6px; font-size: 1rem; font-weight: 650; }
+    .feature p { margin: 0; font-size: 14.5px; color: var(--fg-2); }
+
+    /* Fresh Studio Showcase */
+    .studio-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .studio-wide { margin-top: 16px; }
+    .more-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 16px;
+    }
+    @media (max-width: 720px) {
+      .studio-grid, .more-grid { grid-template-columns: 1fr; }
+    }
+    .picker-wrap { max-width: 340px; margin: 16px auto 0; }
+
+    /* Install section */
+    .install-list {
+      border-top: 1px solid var(--border);
+    }
+    .install-row {
+      display: grid;
+      grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+      gap: 12px 24px;
+      align-items: center;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    @media (max-width: 680px) {
+      .install-row { grid-template-columns: 1fr; gap: 6px; }
+    }
+    .install-label { font-size: 14px; font-weight: 600; color: var(--fg); }
+    .install-sub { font-size: 12.5px; color: var(--muted); }
+    pre {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: var(--r-sm);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    code { font-family: var(--mono); font-size: 0.9em; }
+    p code, li code {
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .install-note { max-width: 72ch; margin: 16px 0 0; font-size: 14.5px; color: var(--fg-2); }
+    .notice {
+      margin-top: 16px;
+      padding: 13px 15px;
+      border-radius: var(--r-sm);
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-fg);
+      font-size: 14px;
+    }
+    .notice a { color: inherit; text-decoration: underline; font-weight: 600; }
+
+    /* Policy list */
+    .policy-list { list-style: none; padding: 0; margin: 16px 0; border-top: 1px solid var(--border); }
+    .policy-list li { padding: 12px 0; border-bottom: 1px solid var(--border); font-size: 14.5px; color: var(--fg-2); }
+    .policy-list a { font-weight: 600; }
+    .disclaimer { max-width: 72ch; font-size: 14px; color: var(--muted); }
+
+    footer {
+      margin-top: 56px;
+      padding: 24px 0 40px;
+      border-top: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 20px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a { color: var(--muted); }
+    .footer-links a:hover { color: var(--fg); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#top">
+        <img src="images/logo.png" alt="agy-byom logo" width="26" height="26" />
+        <span>agy-byom</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#studio">Studio</a>
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="#security">Privacy &amp; Signing</a>
+        <a href="https://github.com/minhdevtry/agy-byom/releases">Releases</a>
+        <a href="https://github.com/minhdevtry/agy-byom">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="container">
+    <section class="hero">
+      <div class="hero-head">
+        <img class="hero-logo" src="images/logo.png" alt="agy-byom logo" width="76" height="76" />
+        <h1>Bring your own model to Google Antigravity</h1>
+        <p class="lead">
+          An independent open-source plugin backed by a local gateway. Connect your own API keys, ChatGPT and Kiro subscriptions, or local runtimes across the Antigravity App, IDE, and CLI.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/minhdevtry/agy-byom/releases/latest">Download Latest Release</a>
+          <a class="btn" href="https://github.com/minhdevtry/agy-byom">View Source on GitHub</a>
+          <a class="btn" href="https://github.com/minhdevtry/agy-byom/blob/main/docs/FAQ.md">FAQ</a>
+        </div>
+        <div class="hero-install" role="region" aria-label="One-command install">
+          <div class="hi-tabs">
+            <div class="hi-tab-list" role="tablist" aria-label="Install method">
+              <button type="button" class="hi-tab active" role="tab" aria-selected="true" data-cmd="npx -y agy-byom@latest install">npm (Recommended)</button>
+              <button type="button" class="hi-tab" role="tab" aria-selected="false" data-cmd="curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash">Linux / macOS</button>
+              <button type="button" class="hi-tab" role="tab" aria-selected="false" data-cmd="irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex">Windows</button>
+            </div>
+            <span class="install-sub">SHA-256 verified</span>
+          </div>
+          <div class="hi-body">
+            <code class="hi-cmd" id="hero-cmd">npx -y agy-byom@latest install</code>
+            <button type="button" class="hi-copy" id="hero-copy">Copy</button>
+          </div>
+        </div>
+        <div class="hero-meta">MIT License · Linux, macOS, Windows · Swarm-native BYOM Studio sidecar</div>
+      </div>
+
+      <figure class="shot">
+        <img src="images/studio-models.png" alt="BYOM Studio Models tab in Swarm-native style with quick filters, Fast toggle, and synced status footer" width="1560" height="1440" />
+        <figcaption><strong>BYOM Studio (Models):</strong> Swarm-native open canvas with instant monochrome switches, <code>All / Enabled / Fast / Off</code> quick filters, <code>Undo</code> toasts, opt-in ChatGPT <code>Fast</code> toggle, and live sync footer.</figcaption>
+      </figure>
+    </section>
+
+    <section id="features">
+      <h2>How it fits into Antigravity</h2>
+      <div class="features">
+        <div class="feature">
+          <h3>Plugin-first integration</h3>
+          <p>Runs as an Antigravity sidecar plugin backed by a loopback gateway (<code>127.0.0.1:24180</code>). Never patches <code>Antigravity.app</code>, <code>app.asar</code>, or <code>language_server</code>.</p>
+        </div>
+        <div class="feature">
+          <h3>Multi-provider protocols</h3>
+          <p>Supports Anthropic Messages, OpenAI Chat Completions and Responses, ChatGPT OAuth pools, Kiro, Gemini, Ollama, LM Studio, vLLM, and llama.cpp.</p>
+        </div>
+        <div class="feature">
+          <h3>Fast tier telemetry &amp; diagnostics</h3>
+          <p>See whether OpenAI actually returned <code>Priority</code>, <code>Default</code>, or <code>Unknown</code> right in Activity. Includes <code>verify</code>, <code>doctor</code>, <code>fix</code>, <code>env</code>, and clean <code>uninstall</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="studio">
+      <h2>Inside BYOM Studio &amp; Antigravity</h2>
+      <p class="section-lead">Fresh captures of the Swarm-native Studio sidecar (using redacted sample data) alongside the Antigravity model picker, Orchestrator settings, and Swarm.</p>
+      <div class="studio-grid">
+        <figure class="shot">
+          <img src="images/studio-activity.png" alt="BYOM Studio Activity view showing Priority, Default, and Unknown tier badges with an expanded inline request inspector" width="1560" height="1520" loading="lazy" />
+          <figcaption><strong>Activity &amp; Inspector:</strong> filter by <code>Priority</code> or <code>Default</code> and click any request to inspect requested vs actual tier, route, and TTFT.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="images/studio-usage.png" alt="BYOM Studio Usage tab with open KPI strip, 92.9% cache hit rate, context window bar, and 24h traffic and cache share chart" width="1560" height="1560" loading="lazy" />
+          <figcaption><strong>Usage &amp; Telemetry:</strong> open KPI strip, per-provider cache hit rates, context window bar, and 24h traffic chart.</figcaption>
+        </figure>
+      </div>
+      <div class="more-grid">
+        <figure class="shot">
+          <img src="images/orchestrator-executor-v2.jpg" alt="Antigravity Orchestrator and Executor model settings showing Qwen 4 Max High and MiniMax M3.1 Flash High with brand icons" width="776" height="962" loading="lazy" />
+          <figcaption><strong>Orchestrator &amp; Executor:</strong> pick BYOM models alongside native Gemini and Claude.</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="images/swarm-byom.png" alt="Antigravity Swarm panel running a BYOM coordinator alongside native Orchestrator workers" width="720" height="540" loading="lazy" />
+          <figcaption><strong>Swarm:</strong> run BYOM coordinators alongside native Orchestrator workers.</figcaption>
+        </figure>
+      </div>
+      <figure class="shot studio-wide">
+        <img src="images/byom-studio-models-hero.jpg" alt="Antigravity model picker with brand icons and thinking efforts next to the BYOM Studio sidecar" width="1463" height="1077" loading="lazy" />
+        <figcaption><strong>Side by side:</strong> Antigravity model picker with embedded brand icons and thinking efforts next to BYOM Studio.</figcaption>
+      </figure>
+      <figure class="shot picker-wrap">
+        <img src="images/model-picker-icons.png" alt="Close-up of the Antigravity model picker with embedded brand icons" width="322" height="614" loading="lazy" />
+        <figcaption><strong>Model picker:</strong> embedded inline SVG brand icons with zero external requests.</figcaption>
+      </figure>
+    </section>
+
+    <section id="install">
+      <h2>Install &amp; uninstall</h2>
+      <div class="install-list">
+        <div class="install-row">
+          <div>
+            <div class="install-label">Recommended (npm)</div>
+            <div class="install-sub">Node.js 18+, Linux / macOS / Windows</div>
+          </div>
+          <pre><code>npx -y agy-byom@latest install</code></pre>
+        </div>
+        <div class="install-row">
+          <div>
+            <div class="install-label">Linux / macOS</div>
+            <div class="install-sub">No Node.js required</div>
+          </div>
+          <pre><code>curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash</code></pre>
+        </div>
+        <div class="install-row">
+          <div>
+            <div class="install-label">Windows (PowerShell)</div>
+            <div class="install-sub">Fallback if Node.js is unavailable</div>
+          </div>
+          <pre><code>irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex</code></pre>
+        </div>
+        <div class="install-row">
+          <div>
+            <div class="install-label">Verify or uninstall</div>
+            <div class="install-sub">Check full picker chain or remove setup</div>
+          </div>
+          <pre><code>agy-byom verify
+agy-byom uninstall</code></pre>
+        </div>
+      </div>
+      <p class="install-note">
+        Installers verify downloaded binaries against <code>SHA256SUMS.txt</code> from GitHub Releases.
+        Windows x64 builds include PE <code>VERSIONINFO</code> metadata starting after <code>v1.5.12</code> (<code>FileDescription: agy-byom antigravity plugin</code>).
+      </p>
+      <div class="notice">
+        <strong>Windows status:</strong> Release executables are currently <strong>unsigned</strong>. Checksums verify integrity against the release, not publisher identity.
+        If Windows blocks a download, do not disable Windows security protections. See the
+        <a href="https://github.com/minhdevtry/agy-byom/blob/main/docs/CROSS_PLATFORM.md#windows">Windows guide</a>.
+      </div>
+    </section>
+
+    <section id="security">
+      <h2>Privacy, data flows &amp; code signing policy</h2>
+      <p class="section-lead">
+        A local gateway does not mean offline processing. Prompts, code, and tool results are forwarded to the providers you configure (including fallback routes), and native requests can pass through to Google with client authentication headers. Automatic update checks contact GitHub by default and can be disabled with <code>update.mode: "off"</code> or <code>AGY_BYOM_NO_UPDATE_CHECK=1</code>.
+      </p>
+      <ul class="policy-list">
+        <li><a href="https://github.com/minhdevtry/agy-byom/blob/main/PRIVACY.md">Privacy policy</a>: what leaves your computer, local credential storage, system changes, and removal.</li>
+        <li><a href="https://github.com/minhdevtry/agy-byom/blob/main/docs/CODE_SIGNING.md">Code signing policy</a>: current unsigned status and planned signing workflow for Windows releases.</li>
+        <li><a href="https://github.com/minhdevtry/agy-byom/blob/main/LICENSE">MIT License</a>: full open-source license text.</li>
+      </ul>
+      <p class="disclaimer">
+        agy-byom is an independent community project and is not affiliated with or endorsed by Google or any model provider.
+        Optional Orchestrator mode is off by default; review Antigravity's terms and your provider terms before enabling integrations.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div class="footer-links">
+        <a href="https://github.com/minhdevtry/agy-byom">Repository</a>
+        <a href="https://github.com/minhdevtry/agy-byom/releases">Releases</a>
+        <a href="https://www.npmjs.com/package/agy-byom">npm</a>
+        <a href="https://github.com/minhdevtry/agy-byom/blob/main/PRIVACY.md">Privacy policy</a>
+        <a href="https://github.com/minhdevtry/agy-byom/blob/main/docs/CODE_SIGNING.md">Code signing policy</a>
+        <a href="https://github.com/minhdevtry/agy-byom/issues">Issues</a>
+      </div>
+      <div>MIT License · Copyright © 2026 agy-byom contributors.</div>
+    </div>
+  </footer>
+  <script>
+    (function () {
+      var cmdEl = document.getElementById('hero-cmd');
+      var copyBtn = document.getElementById('hero-copy');
+      var tabs = document.querySelectorAll('.hi-tab');
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          tabs.forEach(function (t) {
+            t.classList.remove('active');
+            t.setAttribute('aria-selected', 'false');
+          });
+          tab.classList.add('active');
+          tab.setAttribute('aria-selected', 'true');
+          cmdEl.textContent = tab.dataset.cmd;
+          copyBtn.textContent = 'Copy';
+        });
+      });
+      copyBtn.addEventListener('click', function () {
+        var text = cmdEl.textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            copyBtn.textContent = 'Copied';
+            setTimeout(function () { copyBtn.textContent = 'Copy'; }, 1600);
+          });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

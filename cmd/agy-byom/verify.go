@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -144,11 +144,43 @@ func pickerKey(s string) string {
 	return strings.TrimSuffix(b.String(), "-")
 }
 
-// expectedPickerModels lists the picker keys of every model the user expects
-// to see: enabled, in an enabled provider, and not hidden.
-func expectedPickerModels(cfg config.Config) []string {
-	var out []string
-	seen := map[string]bool{}
+// pickerEffortSuffixes are the effort variants the gateway appends to a
+// catalog key (see internal/server/cloudcode.go).
+var pickerEffortSuffixes = []string{"low", "medium", "high", "xhigh", "max", "ultra"}
+
+// expectedPickerModel is one model the user expects to see in the picker.
+type expectedPickerModel struct {
+	// Key is the catalog key the model is listed under.
+	Key string
+	// AltKey is the other form the same model may be listed under: the
+	// provider-qualified key the catalog uses when an alias collides with
+	// another model or with an effort variant.
+	AltKey string
+	// AliasKey is the normalized alias (or model ID) of the model.
+	AliasKey string
+	// Label is the name of the model, used in the messages.
+	Label string
+}
+
+// pickerAlias returns the name the catalog lists a model under.
+func pickerAlias(m config.ModelConfig) string {
+	if m.Alias != "" {
+		return m.Alias
+	}
+	return strings.ToLower(m.ID)
+}
+
+// expectedPickerModels lists the models the user expects to see: enabled, in
+// an enabled provider, and not hidden.
+//
+// The keys mirror the catalog the gateway publishes (see
+// internal/server/cloudcode.go): the first model with an alias keeps it, and
+// a model whose alias is already taken - by another model or by the effort
+// variant of an earlier one - is listed under its provider-qualified id
+// instead.
+func expectedPickerModels(cfg config.Config) []expectedPickerModel {
+	var out []expectedPickerModel
+	used := map[string]bool{}
 	for _, p := range cfg.Providers {
 		if !p.Enabled {
 			continue
@@ -157,24 +189,126 @@ func expectedPickerModels(cfg config.Config) []string {
 			if !m.Enabled || m.Hidden {
 				continue
 			}
-			name := m.Alias
-			if name == "" {
-				name = m.ID
-			}
-			key := pickerKey(name)
-			if key == "" || seen[key] {
+			alias := pickerAlias(m)
+			if strings.TrimSpace(alias) == "" {
 				continue
 			}
-			seen[key] = true
-			out = append(out, key)
+			levels := pickerThinkingLevels(m)
+			variants := m.Reasoning && len(levels) > 1
+			base := alias
+			alt := p.ID + "/" + strings.ToLower(m.ID)
+			if !pickerKeyAvailable(used, base, levels, variants) {
+				// The alias belongs to another model (or to the effort
+				// variant of one), so the catalog lists this model under
+				// its provider-qualified id.
+				base = alt
+				for !pickerKeyAvailable(used, base, levels, variants) {
+					base += "-"
+				}
+				alt = ""
+			}
+			reservePickerKeys(used, base, levels, variants)
+			out = append(out, expectedPickerModel{
+				Key:      pickerKey(base),
+				AltKey:   pickerKey(alt),
+				AliasKey: pickerKey(alias),
+				Label:    alias,
+			})
 		}
 	}
 	return out
 }
 
-func rowMatches(id, key string) bool {
-	n := pickerKey(strings.TrimPrefix(id, "byom/"))
-	return n == key || strings.HasPrefix(n, key+"-") || strings.Contains(n, "-"+key+"-") || strings.HasSuffix(n, "-"+key)
+// pickerThinkingLevels mirrors the effort levels the catalog publishes for a
+// model (see pickDisplayThinkingLevels in internal/server/cloudcode.go).
+// The order and the fallbacks must stay the same, because the catalog
+// reserves one catalog key per level.
+func pickerThinkingLevels(m config.ModelConfig) []string {
+	if !m.Reasoning || strings.EqualFold(m.Thinking.Mode, "off") {
+		return nil
+	}
+	if len(m.Thinking.Efforts) == 0 {
+		return []string{"low", "high"}
+	}
+	supported := map[string]bool{}
+	for _, e := range m.Thinking.Efforts {
+		supported[strings.ToLower(strings.TrimSpace(e))] = true
+	}
+	var out []string
+	for _, suffix := range pickerEffortSuffixes {
+		if supported[suffix] {
+			out = append(out, suffix)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"high"}
+	}
+	return out
+}
+
+// pickerKeyAvailable mirrors the catalog's key reservation: a catalog key is
+// taken when the key itself or one of its effort variants is already used.
+func pickerKeyAvailable(used map[string]bool, base string, levels []string, variants bool) bool {
+	if used[base] {
+		return false
+	}
+	if variants {
+		for _, lvl := range levels {
+			if used[base+"-"+lvl] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// reservePickerKeys records the catalog keys a model occupies.
+func reservePickerKeys(used map[string]bool, base string, levels []string, variants bool) {
+	used[base] = true
+	if variants {
+		for _, lvl := range levels {
+			used[base+"-"+lvl] = true
+		}
+	}
+}
+
+// pickerRowKey folds a picker row id into the same form the expected keys
+// use.
+func pickerRowKey(id string) string {
+	return pickerKey(strings.TrimPrefix(strings.TrimSpace(id), "byom/"))
+}
+
+// stripPickerEffort removes a terminal effort variant from a folded key.
+func stripPickerEffort(key string) string {
+	for _, suffix := range pickerEffortSuffixes {
+		if strings.HasSuffix(key, "-"+suffix) {
+			return strings.TrimSuffix(key, "-"+suffix)
+		}
+	}
+	return key
+}
+
+// rowMatches reports whether a picker row shows the expected model.
+//
+// Only the exact catalog key counts, optionally with one of the documented
+// effort variants appended. A model whose name merely starts or ends with
+// the expected name ("model-a" against "model-a-pro") is a different model
+// and must not satisfy the check.
+func rowMatches(rowID string, want expectedPickerModel, allowAlt, stripEffort bool) bool {
+	key := pickerRowKey(rowID)
+	if key == "" {
+		return false
+	}
+	if stripEffort {
+		key = stripPickerEffort(key)
+	}
+	if key == want.Key {
+		return true
+	}
+	if allowAlt && want.AltKey != "" && key == want.AltKey {
+		return true
+	}
+	return false
 }
 
 // evaluatePicker decides how well agy's model list covers the enabled models.
@@ -192,17 +326,52 @@ func evaluatePicker(cfg config.Config, rows []agyModelRow) pickerResult {
 		res.Status = pickerIdle
 		return res
 	}
-	for _, key := range expected {
-		found := false
-		for _, r := range byom {
-			if rowMatches(r.ID, key) {
-				found = true
-				break
+
+	// Every model is matched against the rows that are still free. The
+	// passes matter: the exact catalog key wins over the alternative form,
+	// and a model that owns an effort suffix ("model-low") must not lose its
+	// row to the base model ("model") when the rows come in another order.
+	matched := make([]bool, len(byom))
+	found := make([]bool, len(expected))
+	passes := []struct {
+		allowAlt    bool
+		stripEffort bool
+	}{
+		{false, false}, // the exact catalog key
+		{false, true},  // the same key with one effort variant
+		{true, false},  // the provider-qualified key
+		{true, true},   // the provider-qualified key with one effort variant
+	}
+	for _, pass := range passes {
+		for i, want := range expected {
+			if found[i] {
+				continue
+			}
+			for j, r := range byom {
+				if matched[j] {
+					continue
+				}
+				if rowMatches(r.ID, want, pass.allowAlt, pass.stripEffort) {
+					matched[j] = true
+					found[i] = true
+					break
+				}
 			}
 		}
-		if !found {
-			res.Missing = append(res.Missing, key)
+	}
+	for i, want := range expected {
+		if found[i] {
+			continue
 		}
+		// Report the key the catalog really uses for this model: the plain
+		// alias when the model owns it, the provider-qualified key when the
+		// alias belongs to another model. Naming the alias of a model that
+		// is listed under a qualified key would point at the wrong model.
+		name := want.Key
+		if name == "" {
+			name = want.AliasKey
+		}
+		res.Missing = append(res.Missing, name)
 	}
 	switch {
 	case len(byom) == 0:
@@ -305,18 +474,23 @@ func existingCertBundle(vaultPath string) string {
 	return ""
 }
 
-func pickerResultLine(label string, r pickerResult) string {
+// pickerResultLine renders one picker result.
+//
+// failMark is the mark used when the result is a confirmed failure. The line
+// for the caller's own shell uses the warning mark instead: a shell without
+// the gateway environment is advisory, never a failure.
+func pickerResultLine(label string, r pickerResult, failMark string) string {
 	switch r.Status {
 	case pickerOK:
 		return fmt.Sprintf("  ✓ %s: %d BYOM entries listed, all %d enabled models found", label, r.Seen, r.Expected)
 	case pickerPartial:
-		return fmt.Sprintf("  ! %s: %d BYOM entries listed, %d of %d enabled models not found by name", label, r.Seen, len(r.Missing), r.Expected)
+		return fmt.Sprintf("  %s %s: %d BYOM entries listed, %d of %d enabled models not found by name", failMark, label, r.Seen, len(r.Missing), r.Expected)
 	case pickerEmpty:
-		return fmt.Sprintf("  ✗ %s: no BYOM models listed (%d enabled)", label, r.Expected)
+		return fmt.Sprintf("  %s %s: no BYOM models listed (%d enabled)", failMark, label, r.Expected)
 	case pickerIdle:
 		return fmt.Sprintf("  - %s: no BYOM model is enabled, nothing to list", label)
 	default:
-		return fmt.Sprintf("  ✗ %s: agy failed: %s", label, r.Error)
+		return fmt.Sprintf("  %s %s: agy failed: %s", failMark, label, r.Error)
 	}
 }
 
@@ -330,22 +504,34 @@ func printPickerReport(w io.Writer, r pickerReport) {
 		ver = r.Agy
 	}
 	fmt.Fprintf(w, "[Picker (agy CLI)] %s\n", ver)
-	fmt.Fprintln(w, pickerResultLine("through the gateway environment", r.Gateway))
-	fmt.Fprintln(w, pickerResultLine("as typed in this shell        ", r.AsTyped))
+	fmt.Fprintln(w, pickerResultLine("through the gateway environment", r.Gateway, "✗"))
+	fmt.Fprintln(w, pickerResultLine("as typed in this shell        ", r.AsTyped, "!"))
 	if h := r.Hint(); h != "" {
 		fmt.Fprintf(w, "  → %s\n", h)
 	}
 }
 
 func cmdVerify(args []string) error {
-	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
-	_ = fs.Parse(args)
+	if stop, err := parseDiagnosticFlags(fs, args); stop {
+		if errors.Is(err, flag.ErrHelp) {
+			// The user asked for the help: print it and stop, like the
+			// flag package did with flag.ExitOnError.
+			printFlagSetUsage(fs)
+			return nil
+		}
+		// A parse error is one failure: under --json exactly one JSON
+		// error object, in human mode the plain message.
+		return diagnosticFlagError(hasJSONFlag(args), "verify", err)
+	}
 
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
-		return err
+		// Under --json a failure is exactly one JSON error object; in
+		// human mode it is the plain message.
+		return updateCLIError(*jsonOut, err)
 	}
 	cfg := store.Get()
 	base := antigravity.EndpointBase(cfg)
@@ -368,8 +554,23 @@ func cmdVerify(args []string) error {
 	var app appReport
 	if gatewayOnline {
 		app = evaluateApp(appInputFn(base, len(expectedPickerModels(cfg))), time.Now())
+	} else {
+		// The zero value of appReport means "the App asked the gateway and
+		// got the models"; it must never leak into the report of a gateway
+		// that is not even running.
+		app = appReport{Status: appUnknown, Detail: "the gateway is offline, so the Antigravity App could not be checked"}
 	}
-	ok := gatewayOnline && !rep.Failed() && !app.Failed && pending == 0
+
+	// One assessment drives both outputs, so the JSON and the text can never
+	// tell the user different things.
+	assessment := assessVerify(verifyInput{
+		GatewayOnline: gatewayOnline,
+		GatewayBase:   base,
+		Sync:          st,
+		Picker:        rep,
+		App:           app,
+	})
+	ok := assessment.OK
 
 	if *jsonOut {
 		out := map[string]any{
@@ -381,49 +582,30 @@ func cmdVerify(args []string) error {
 			"userEnv":       st.DesktopHook.UserEnv,
 			"picker":        rep,
 			"app":           app,
+			"components":    assessment.Components,
 			"hint":          rep.Hint(),
+		}
+		// A hook or a user environment whose state could not be looked up
+		// is unknown, not "not installed": say so instead of letting the
+		// boolean read like a verdict.
+		if st.DesktopHook.EnvError != "" {
+			out["desktopHookError"] = st.DesktopHook.EnvError
+		}
+		if st.DesktopHook.UserEnvError != "" {
+			out["userEnvError"] = st.DesktopHook.UserEnvError
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Println(string(b))
 	} else {
 		fmt.Println("agy-byom verify — will my models show up?")
 		fmt.Println("=========================================")
-		if gatewayOnline {
-			fmt.Printf("[Gateway]          ✓ Running at %s\n", base)
-		} else {
-			fmt.Printf("[Gateway]          ✗ Offline at %s (start with `agy-byom serve` or `agy-byom install`)\n", base)
-		}
-		if pending == 0 {
-			fmt.Printf("[Settings]         ✓ in sync (%d App/CLI keys, %d Hub keys)\n", len(st.SyncedKeys), len(st.Hub.SyncedKeys))
-		} else {
-			fmt.Printf("[Settings]         ✗ %d model(s) pending: run `agy-byom sync-antigravity`\n", pending)
-		}
-		if st.DesktopHook.Installed {
-			fmt.Printf("[Desktop hook]     ✓ %s\n", st.DesktopHook.EnvFile)
-		} else {
-			fmt.Println("[Desktop hook]     - not installed (App/IDE need `agy-byom install`)")
-		}
-		if runtime.GOOS == "windows" {
-			if st.DesktopHook.UserEnv {
-				fmt.Println("[User environment] ✓ CLOUD_CODE_URL points at the gateway, so Antigravity started from the Start menu uses it")
-			} else {
-				fmt.Println("[User environment] ✗ CLOUD_CODE_URL is not set to the gateway: Antigravity started from the Start menu skips it (run `agy-byom sync-antigravity`)")
-			}
-		}
+		printVerifyComponents(os.Stdout, assessment)
 		if gatewayOnline {
 			printAppReport(os.Stdout, app, time.Now())
 		}
 		printPickerReport(os.Stdout, rep)
 		fmt.Println("The App's picker itself cannot be read from outside; the lines above are the chain that fills it. If they all pass and it is still empty, quit Antigravity completely and reopen it.")
-		appUnconfirmed := gatewayOnline && (app.Status == appUnknown || app.Status == appNoRequest)
-		switch {
-		case ok && appUnconfirmed:
-			fmt.Println("\nNothing failed, but the Antigravity App could not be confirmed yet (see above).")
-		case ok && rep.PlainAgyGap():
-			fmt.Println("\nThe gateway side is healthy. Only plain `agy` in this shell is not wired to it (see the hint above).")
-		case ok:
-			fmt.Println("\nAll checks passed.")
-		}
+		printVerifySummary(os.Stdout, assessment)
 	}
 	if !ok {
 		if !*jsonOut {

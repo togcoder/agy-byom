@@ -312,6 +312,10 @@ func TestApplyCLISettingsBackupFailLeavesFileUntouched(t *testing.T) {
 
 func TestApplyIDESettingsBackupFailLeavesFileUntouched(t *testing.T) {
 	_, cfg := isolateSyncEnv(t)
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "p", Enabled: true, API: "openai-compatible", BaseURL: "https://x.test/v1",
+		Models: []config.ModelConfig{{ID: "m", Enabled: true}},
+	}}
 	original := `{"editor.fontSize":14}`
 	if err := os.WriteFile(cfg.Antigravity.IDESettingsPath, []byte(original), 0o600); err != nil {
 		t.Fatal(err)

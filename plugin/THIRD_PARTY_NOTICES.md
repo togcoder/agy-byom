@@ -1,6 +1,6 @@
 # Third-party notices
 
-This directory ships parts that come from other projects. Their licenses apply
+This repository ships parts that come from other projects. Their licenses apply
 to those parts.
 
 ## Lobe Icons

@@ -83,6 +83,7 @@ type ChatGPTModelInfo struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	ContextWindow    int      `json:"contextWindow,omitempty"`
+	MaxTokens        int      `json:"maxTokens,omitempty"`
 	Reasoning        bool     `json:"reasoning"`
 	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 	DefaultEffort    string   `json:"defaultEffort,omitempty"`
@@ -171,6 +172,8 @@ func ParseChatGPTModels(raw []byte) ([]ChatGPTModelInfo, error) {
 			Name                      string          `json:"name"`
 			Visibility                string          `json:"visibility"`
 			ContextWindow             int             `json:"context_window"`
+			MaxOutputTokens           int             `json:"max_output_tokens"`
+			MaxTokens                 int             `json:"max_tokens"`
 			DefaultReasoningLevel     string          `json:"default_reasoning_level"`
 			SupportedReasoningEfforts json.RawMessage `json:"supported_reasoning_efforts"`
 			SupportedReasoningLevels  json.RawMessage `json:"supported_reasoning_levels"`
@@ -208,10 +211,15 @@ func ParseChatGPTModels(raw []byte) ([]ChatGPTModelInfo, error) {
 		if name == "" {
 			name = id
 		}
+		maxOut := m.MaxOutputTokens
+		if maxOut == 0 {
+			maxOut = m.MaxTokens
+		}
 		info := ChatGPTModelInfo{
 			ID:            id,
 			Name:          name,
 			ContextWindow: m.ContextWindow,
+			MaxTokens:     maxOut,
 			DefaultEffort: strings.ToLower(strings.TrimSpace(m.DefaultReasoningLevel)),
 		}
 		info.ReasoningEfforts = parseReasoningEfforts(m.SupportedReasoningEfforts)

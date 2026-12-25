@@ -28,6 +28,11 @@ Files: `cmd/agy-byom/`, `internal/server/api.go`.
 - CLI config mutations call `notifyGatewayReload` → `POST /api/v1/reload` so a running gateway picks up changes.
 - New gateway API behavior gets matching CLI coverage (and vice versa).
 
+## Tests & mock seams
+
+- Cross-platform tests: construct absolute paths with `filepath.Join(t.TempDir(), ...)` and match `%q`-formatted paths with `strconv.Quote` rather than hardcoded POSIX literals.
+- Query/parser stubs (e.g. `kiroSQLiteQuery`): assert the query contract (column count, separator, or required columns) instead of returning canned rows unconditionally.
+
 ## Automated gate
 
 Run before committing; both must pass:

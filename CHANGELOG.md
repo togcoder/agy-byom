@@ -6,13 +6,47 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.5.13] - 2026-12-21
+
+### Added
+- **Swarm-native BYOM Studio UI.** Open matte canvas for Models, uppercase group headers, monochrome switches, quick model/tier filters (`All / Enabled / Fast / Off` and `Priority / Default`), `Undo` button on toggle toasts, click-to-expand inline **Activity Inspector**, quiet bottom sync status footer, and `/` / `Esc` search shortcuts.
+- **Windows PE `VERSIONINFO` metadata.** `windows/amd64` release builds now embed resource version metadata (`FileDescription: agy-byom antigravity plugin`, `ProductName: agy-byom`, stamped from `internal/version/version.go`).
+- **UnderSky & ChatGPT model metadata discovery.** Enriches UnderSky `/v1/models` with same-origin public `/api/v1/endpoints` specs (`contextWindow`, `maxOutput`, `reasoning`, `tools`, `vision`) without sending API keys, parses `prompt_per_1m` / `completion_per_1m` / `cache_hit_per_1m` pricing keys, updates the default `gemini-4-neon` preset limits to `1048576` / `65536`, parses `tools` from `supported_parameters`, and parses `max_output_tokens` / `max_tokens` for ChatGPT/Codex models.
+
+### Fixed
+- **Subagent identity detection with `"You are Antigravity"` header.** Explicit subagent identities and structural markers (`browser`, `image-generator`, `research`, `run-workflow`, `boost`, `teamwork`, and `teamwork` + `<subagent_reminder>` ahead of `self`) still route when Antigravity's base header is present, while keeping prose false-positive guards intact.
+- **`kiro-cli` token refresh write-back ([#96](https://github.com/minhdevtry/agy-byom/issues/96)).** `saveKiro` now runs `SELECT key, value FROM auth_kv ...` so `kiroSQLiteQuery`'s two-column `0x1f` parser preserves the row instead of reporting `"sign-in row no longer exists"`.
+- **Windows symlink path walk during uninstall purge.** Fixed `rejectSymlinkedPath` in `cmd/agy-byom/uninstall.go` to include the root separator after the drive volume (`C:\`).
+- **Cross-platform CI tests.** Fixed macOS and Windows test portability in `uninstall_test.go`, `removesync_errors_test.go`, `syncstatus_test.go`, and `doctor_configpath_test.go`.
+
+### Documentation & Community
+- Added `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/feature_request.md`, and `.github/ISSUE_TEMPLATE/config.yml`.
+- Launched the GitHub Pages homepage (`https://minhdevtry.github.io/agy-byom/`) with one-command install tabs and refreshed, redacted Studio screenshots across READMEs.
+
+## [1.5.12] - 2026-12-21
+
+### Added
+- **Service tiers in Studio Activity.** Compare the requested tier with the tier reported by the upstream response. A missing result is `Unknown`, not proof of priority processing.
+- **Opt-in Fast switch for ChatGPT OAuth GPT models.** Adds a `Fast` toggle on the Models tab for ChatGPT OAuth providers with `gpt-*` models, sending `service_tier: "priority"` on Responses calls (including provider/tool probes) and displaying the upstream-returned `service_tier` in probe results when available. Off by default; priority processing may consume more quota and depends on upstream availability. Thanks [@merterenturkucu](https://github.com/merterenturkucu) ([#92](https://github.com/minhdevtry/agy-byom/pull/92)).
+- **`agy-byom env` helper for plain `agy` CLI sessions.** Prints shell exports (`--shell sh|fish|powershell`, or `--json`) with `CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL`, `GOOGLE_API_KEY='agy-byom-local'` (and `SSL_CERT_FILE` when a CA bundle exists), deliberately omitting `GEMINI_API_KEY` so native Orchestrator flows are unaffected ([#62](https://github.com/minhdevtry/agy-byom/issues/62)).
+
+### Fixed
+- **Safer settings and diagnostics.** Preserve IDE JSONC comments and user overrides, avoid overwriting malformed settings, and distinguish unconfirmed picker checks from failures. Improve Linux restart handling and service configuration, and make diagnostic JSON output consistent.
+- **Windows: models added in BYOM Studio no longer stay hidden until Antigravity is quit and reopened.** The gateway variables were written to the user environment only once a BYOM model existed, and taken out again when every model was turned off. On Windows the running gateway now writes them whether or not a model exists yet, so before the first model Antigravity's native requests pass through unchanged and models added afterwards appear once the picker is refreshed. They still exist only while the gateway runs, and `agy-byom uninstall` and `AGY_BYOM_NO_USER_ENV=1` still remove them. Thanks [@tutamdev](https://github.com/tutamdev) ([#93](https://github.com/minhdevtry/agy-byom/pull/93)).
+- **Tests no longer touch the real Windows user environment.** A test binary now reads an empty user environment and its writes go nowhere so `go test` on Windows cannot alter an installed gateway's `HKCU\Environment` variables. Thanks [@tutamdev](https://github.com/tutamdev) ([#93](https://github.com/minhdevtry/agy-byom/pull/93)).
+- **`get.ps1` fails clearly on Windows ARM64.** No prebuilt `windows-arm64` release asset is published yet, so `get.ps1` now reports that cleanly (matching the npm installer) instead of failing with a download 404.
+
+### Documentation
+- Restored the standard MIT warranty disclaimer without changing the copyright notice. The npm installer now includes the license. See the [Privacy policy](PRIVACY.md) and [Code signing policy](docs/CODE_SIGNING.md).
+- **Clarified Windows Smart App Control vs PowerShell script blocks** ([#94](https://github.com/minhdevtry/agy-byom/issues/94), [#95](https://github.com/minhdevtry/agy-byom/issues/95)): `npx` avoids `irm | iex` / `.ps1` script blocks, but launches the same unsigned `agy-byom.exe`; release binaries are not yet Authenticode-signed.
+
 ## [1.5.11] - 2026-12-18
 
 ### Added
 - **Brand and provider icons in the Antigravity model picker.** BYOM entries now carry an `iconDetails` entry with an inline SVG data URI, so the picker can show a model or provider logo instead of a generic mark. The icons are embedded in the binary: no external request, no network call, no patching of Antigravity files. Thanks [@merterenturkucu](https://github.com/merterenturkucu) ([#81](https://github.com/minhdevtry/agy-byom/pull/81)). The upstream license notice ships with the plugin (`plugin/THIRD_PARTY_NOTICES.md`).
 
 ### Fixed
-- **Extended OpenAI thinking efforts are forwarded when the model declares them.** `xhigh`, `max` and `ultra` reach OpenAI-compatible upstreams that advertise those levels in `thinking.efforts`; models that do not declare them keep the previous `high` fallback, and unknown values still fall back to `high`. Thanks [@G0-0000](https://github.com/G0-0000) ([#44](https://github.com/minhdevtry/agy-byom/pull/44)).
+- **Extended OpenAI thinking efforts are forwarded when the model declares them.** `xhigh`, `max` and `ultra` reach OpenAI-compatible upstreams when the model lists those levels in `thinking.efforts`; models that do not declare them keep the previous `high` fallback, and unknown values still fall back to `high`. Thanks [@G0-0000](https://github.com/G0-0000) ([#44](https://github.com/minhdevtry/agy-byom/pull/44)).
 - **`verify` names the gateway environment when a plain `agy` never reached the gateway.** The hint now names `CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL` and `AICODE_ENDPOINT_URL`, and mentions `GOOGLE_API_KEY="agy-byom-local"` next to the recommended `agy-byom agy` launch, so a plain `agy` in an ordinary shell has an actionable next step ([#62](https://github.com/minhdevtry/agy-byom/issues/62)).
 
 ### Documentation

@@ -1,0 +1,85 @@
+name: SignPath Test Signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing_policy_slug:
+        description: "SignPath signing policy slug (use test-signing until production cert is issued)"
+        required: false
+        default: "test-signing"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-and-sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Windows x64 executable with PE VERSIONINFO
+        run: |
+          make sync-plugin
+          mkdir -p dist
+          bash scripts/build_winres.sh
+          GOOS=windows GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X agy-byom/internal/version.BuildOrigin=release -X agy-byom/internal/version.DefaultUpdateRepo=minhdevtry/agy-byom" \
+            -o dist/agy-byom-windows-amd64.exe ./cmd/agy-byom
+          rm -f cmd/agy-byom/rsrc_windows_amd64.syso
+          ls -lh dist/agy-byom-windows-amd64.exe
+      - name: Upload unsigned artifact (ZIP)
+        id: upload-unsigned-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-amd64
+          path: dist/agy-byom-windows-amd64.exe
+      - name: Submit SignPath signing request
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: "${{ secrets.SIGNPATH_API_TOKEN }}"
+          organization-id: "26cf1184-dd5d-4e82-b0c3-72d62d9f157e"
+          project-slug: "agy-byom"
+          signing-policy-slug: "${{ inputs.signing_policy_slug || 'test-signing' }}"
+          artifact-configuration-slug: "windows-amd64-zip"
+          github-artifact-id: "${{ steps.upload-unsigned-artifact.outputs.artifact-id }}"
+          wait-for-completion: true
+          output-artifact-directory: "signed-output"
+      - name: Upload signed test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows-amd64-test
+          path: signed-output/agy-byom-windows-amd64.exe
+
+  verify-signature:
+    needs: build-and-sign
+    runs-on: windows-latest
+    steps:
+      - name: Download signed test artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-windows-amd64-test
+          path: signed
+      - name: Inspect Authenticode signature and PE metadata
+        shell: pwsh
+        run: |
+          $exe = "signed\agy-byom-windows-amd64.exe"
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "Signature Status : $($sig.Status)"
+          Write-Host "Status Message   : $($sig.StatusMessage)"
+          Write-Host "Signer Subject   : $($sig.SignerCertificate.Subject)"
+          Write-Host "Timestamp Subject: $($sig.TimeStamperCertificate.Subject)"
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "FileDescription  : $($vi.FileDescription)"
+          Write-Host "ProductName      : $($vi.ProductName)"
+          Write-Host "ProductVersion   : $($vi.ProductVersion)"
+          if (-not $sig.SignerCertificate) {
+            throw "Expected an Authenticode signature on $exe"
+          }

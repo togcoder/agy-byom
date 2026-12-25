@@ -411,7 +411,7 @@ func TestParseChatGPTModels(t *testing.T) {
 			 "input_modalities":["text","image"]},
 			{"slug":"gpt-5.2","display_name":"GPT-5.2","context_window":400000,
 			 "supported_reasoning_efforts":[{"effort":"low"},{"effort":"high"}]},
-			{"slug":"gpt-6-luna","display_name":"GPT-6 Luna","context_window":272000,
+			{"slug":"gpt-6-luna","display_name":"GPT-6 Luna","context_window":272000,"max_output_tokens":64000,
 			 "default_reasoning_level":"medium",
 			 "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],
 			 "input_modalities":["text","image"]},
@@ -452,6 +452,9 @@ func TestParseChatGPTModels(t *testing.T) {
 		t.Fatalf("object-form efforts: %+v", g52)
 	}
 	luna := byID["gpt-6-luna"]
+	if luna.MaxTokens != 64000 {
+		t.Fatalf("max_output_tokens: got %d, want 64000", luna.MaxTokens)
+	}
 	if strings.Join(luna.ReasoningEfforts, ",") != "low,medium,high,xhigh,max" || luna.DefaultEffort != "medium" {
 		t.Fatalf("supported_reasoning_levels fallback: %+v", luna)
 	}

@@ -10,8 +10,8 @@ This is the most common problem. Pick the case that matches where you look.
 
 ### In the Antigravity App or IDE
 
-0. Run `agy-byom fix` to repair what is safe to repair automatically, then `agy-byom verify` (both need agy-byom v1.5.7 or newer; `verify` alone works from v1.5.6). For the App and IDE it shows whether the running `language_server` got the gateway URL (Linux), whether it asked the gateway for the model catalog, whether Google answered and how many BYOM entries were added; for the CLI it asks `agy models` directly. It prints the likely fix.
-1. Run `agy-byom doctor` and read the `[Antigravity ...]` lines. `pending=0` and `inSync=true` mean the settings are applied. If `pending` is above 0, run `agy-byom sync-antigravity`.
+0. Run `agy-byom fix` to repair what is safe to repair automatically, then `agy-byom verify` (both need agy-byom v1.5.7 or newer; `verify` alone works from v1.5.6). For the App and IDE it shows whether the running `language_server` got the gateway URL (Linux), whether it asked the gateway for the model catalog, whether Google answered and how many BYOM entries were added; for the CLI it asks `agy models` directly. It prints the likely fix. Every surface gets one verdict — `PASS`, `WARNING`, `FAIL`, `SKIPPED` or `UNKNOWN` — and only a confirmed `FAIL` makes the command exit non-zero; a check that could not be answered is reported as `UNKNOWN` instead of as a pass.
+1. Run `agy-byom doctor` and read the `[Antigravity ...]` lines. `pending=0` and `inSync=true` mean the settings are applied. If `pending` is above 0, run `agy-byom sync-antigravity`. When the gateway is running, doctor also shows the config file the CLI reads (`[Config Vault]`) next to the one the gateway reports (`[Gateway Vault]`); when they differ it warns, because the gateway then serves a different model list. On Linux, re-run `agy-byom install` so the systemd unit points at the same directory.
 2. Make sure the model is enabled and not hidden: `agy-byom settings` lists hidden models, and `agy-byom settings --unhide <provider>/<model>` shows one again. Hidden models stay routable but never appear in the picker.
 3. Quit Antigravity completely and reopen it. A window reload is not enough, because the shell hook is only read when the app starts.
 4. Start Antigravity from the desktop launcher or a fresh terminal opened after the install. macOS users: [TROUBLESHOOTING_MACOS.md, section 4](TROUBLESHOOTING_MACOS.md#4-antigravity-ide-29-requests-are-not-routed-stale-shell-hook).
@@ -84,7 +84,7 @@ GitHub rate-limits anonymous API calls per IP address. It is harmless and clears
 
 ### Does agy-byom change my Antigravity installation? How do I remove it?
 
-It never patches Antigravity's files. It writes model entries into Antigravity's `settings.json` files, a shell hook and a plugin folder. `agy-byom uninstall` reverses them, and `agy-byom uninstall --purge` also deletes your vault, telemetry and the plugin. Default file locations per OS are in [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
+It never patches Antigravity's files. It writes model entries into Antigravity's `settings.json` files, a shell hook and a plugin folder. `agy-byom uninstall` reverses them, and `agy-byom uninstall --purge` also deletes your vault, telemetry and the plugin. It reports what really happened: if the service cannot be stopped, or the Antigravity settings cannot be cleaned, the command fails and nothing sensitive is purged, and when the IDE settings still carry a value you set yourself, uninstall names what it left behind instead of reporting a complete removal. `--purge` deletes only exact, clean, absolute `.../agy-byom` directories whose path contains no symbolic link, and it checks both targets before deleting anything. Default file locations per OS are in [CROSS_PLATFORM.md](CROSS_PLATFORM.md).
 
 ## Still stuck?
 

@@ -455,7 +455,7 @@ func saveKiro(ctx context.Context, c kiroCred) error {
 	expires := c.expires.UTC().Format(time.RFC3339Nano)
 	switch {
 	case c.dbKey != "":
-		rows, err := kiroSQLiteQuery(ctx, kiroCLIDB(), `SELECT value FROM auth_kv WHERE key = '`+sqlLiteral(c.dbKey)+`'`)
+		rows, err := kiroSQLiteQuery(ctx, kiroCLIDB(), `SELECT key, value FROM auth_kv WHERE key = '`+sqlLiteral(c.dbKey)+`'`)
 		if err != nil {
 			return fmt.Errorf("read kiro-cli sign-in row: %w", err)
 		}

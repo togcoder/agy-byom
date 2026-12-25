@@ -25,6 +25,8 @@ type RequestEvent struct {
 	RouteReason       string    `json:"routeReason"`
 	SubagentMode      string    `json:"subagentMode,omitempty"`
 	Effort            string    `json:"effort,omitempty"`
+	RequestedTier     string    `json:"requestedTier,omitempty"`
+	ActualTier        string    `json:"actualTier,omitempty"`
 	Stream            bool      `json:"stream"`
 	FallbackUsed      bool      `json:"fallbackUsed,omitempty"`
 	StatusCode        int       `json:"statusCode"`

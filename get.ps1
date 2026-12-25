@@ -16,7 +16,10 @@ $BinPath = Join-Path $BinDir "agy-byom.exe"
 $OldBinPath = "$BinPath.old"
 
 $Arch = if ([Environment]::Is64BitOperatingSystem) {
-    if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+    if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+        throw "No Windows arm64 release binary is published yet; build from source (see the repository README)."
+    }
+    "amd64"
 } else { throw "32-bit Windows is not supported." }
 
 if ($env:AGY_BYOM_VERSION) {

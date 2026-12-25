@@ -157,6 +157,15 @@ function run() {
 
   const compiled = compileStudio(tmpl, { en, ...others });
 
+  // Validate inline <script> syntax in the compiled HTML (runs on both build and --check).
+  for (const m of compiled.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+    try {
+      new Function(m[1]);
+    } catch (err) {
+      errors.push(`Syntax error in compiled inline <script>: ${err.message}`);
+    }
+  }
+
   if (checkOnly) {
     let existing = '';
     try {

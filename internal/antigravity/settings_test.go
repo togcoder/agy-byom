@@ -3,6 +3,7 @@ package antigravity
 import (
 	"encoding/json"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -311,8 +312,11 @@ func TestApplySyncCleansUpWhenNoEnabledModels(t *testing.T) {
 	if _, hasEnv := ideDoc[ideLSEnvKey]; hasEnv {
 		t.Fatalf("expected %s removed when no BYOM models are enabled, got %+v", ideLSEnvKey, ideDoc[ideLSEnvKey])
 	}
-	if stOff.DesktopHook.Installed {
-		t.Fatalf("expected desktop hook uninstalled when no BYOM models or orchestrator overrides are active")
+	// Linux/macOS drop the shell hook. On Windows the launcher and the user
+	// environment stay, so an Antigravity running now still asks the gateway
+	// and re-enabled models show on refresh (desktopHookWanted).
+	if want := runtime.GOOS == "windows"; stOff.DesktopHook.Installed != want {
+		t.Fatalf("desktop hook installed=%v after disabling every model on %s, want %v", stOff.DesktopHook.Installed, runtime.GOOS, want)
 	}
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "agy-byom",
   "version": "0.0.0-dev",
-  "description": "Installer for agy-byom, the local BYOM/BYOK gateway for Google Antigravity: npx agy-byom install",
+  "description": "Installer for agy-byom, the BYOM/BYOK plugin for Google Antigravity with a local gateway: npx agy-byom install",
   "license": "MIT",
   "author": "minhdevtry",
   "homepage": "https://github.com/minhdevtry/agy-byom#readme",

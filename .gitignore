@@ -30,3 +30,4 @@ config.json
 metrics.json
 env.sh
 launch-antigravity.cmd
+cmd/agy-byom/rsrc_windows_*.syso

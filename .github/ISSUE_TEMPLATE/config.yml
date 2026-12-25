@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Setup Help & Ideas (GitHub Discussions)
+    url: https://github.com/minhdevtry/agy-byom/discussions
+    about: Ask usage questions, share provider setups, or discuss ideas before opening an issue.
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/minhdevtry/agy-byom/security/advisories/new
+    about: Please do NOT open public issues for security vulnerabilities. See SECURITY.md.
+  - name: Documentation & Homepage
+    url: https://minhdevtry.github.io/agy-byom/
+    about: Installation commands, screenshots, and overview of agy-byom.
+  - name: Support & Troubleshooting Guide
+    url: https://github.com/minhdevtry/agy-byom/blob/main/SUPPORT.md
+    about: Check diagnostics, privacy notes, and where to get help.

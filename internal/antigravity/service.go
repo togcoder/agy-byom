@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"agy-byom/internal/config"
 )
 
 // launchAgentLabel is the LaunchAgent label used by agy-byom.
@@ -50,11 +52,8 @@ func UninstallService() (string, error) {
 	}
 	switch runtime.GOOS {
 	case "linux":
-		_ = exec.Command("systemctl", "--user", "disable", "--now", "agy-byom.service").Run()
 		unitPath := filepath.Join(home, ".config", "systemd", "user", "agy-byom.service")
-		_ = os.Remove(unitPath)
-		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-		return "Removed systemd --user unit: " + unitPath, nil
+		return uninstallSystemdUser(unitPath)
 	case "darwin":
 		return uninstallLaunchAgent(filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist"))
 	case "windows":
@@ -213,6 +212,267 @@ func restartWindowsStartup() (bool, error) {
 	return true, nil
 }
 
+// systemdConfigDirLine renders the Environment= line that pins the gateway's
+// configuration directory inside the unit file.
+//
+// A systemd --user manager does not inherit AGY_BYOM_CONFIG_DIR exported in
+// an interactive shell, so without this line the background gateway would
+// read a different vault than the CLI the user just configured.
+func systemdConfigDirLine() (string, error) {
+	dir, err := config.DefaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	value, err := systemdEnvValue(abs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Environment=\"AGY_BYOM_CONFIG_DIR=%s\"\n", value), nil
+}
+
+// systemdEnvValue escapes a value for a systemd Environment= assignment:
+// backslashes and double quotes are escaped, and a percent sign is doubled
+// because systemd expands % specifiers there. A value containing a newline
+// or a NUL byte could inject further directives, so it is rejected.
+func systemdEnvValue(s string) (string, error) {
+	if strings.ContainsAny(s, "\x00\r\n") {
+		return "", fmt.Errorf("configuration directory %q contains a character that cannot be written to a systemd unit", s)
+	}
+	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`)
+	return replacer.Replace(s), nil
+}
+
+// systemdUnitState is the subset of `systemctl show` output that decides
+// whether the unit can be deleted safely.
+type systemdUnitState struct {
+	ActiveState   string
+	UnitFileState string
+	LoadState     string
+}
+
+// readSystemdUnitState asks systemd about the unit.
+//
+// "LoadState=not-found" is the only answer that survives a non-zero exit
+// code: it may come with extra properties, so it is matched on the parsed
+// state and not on the raw text. Every other error (no user bus, an
+// unreachable systemd) and every answer that is malformed or contradictory
+// leaves the state UNKNOWN, and the caller must not act on it.
+func readSystemdUnitState() (systemdUnitState, error) {
+	out, err := runServiceCmd("systemctl", "--user", "show", "agy-byom.service", "--property=ActiveState,UnitFileState,LoadState")
+	if err != nil {
+		st, parseErr := parseSystemdUnitState(string(out))
+		if parseErr == nil && st.LoadState == "not-found" {
+			// "I do not know this unit" is the only answer that survives a
+			// non-zero exit code. It may come with extra properties, so it
+			// is matched on the parsed state and not on the raw text.
+			return st, nil
+		}
+		return systemdUnitState{}, fmt.Errorf("systemctl --user show agy-byom.service failed (%w: %s)", err, formatServiceCmdOutput(out))
+	}
+	st, parseErr := parseSystemdUnitState(string(out))
+	if parseErr != nil {
+		return st, fmt.Errorf("cannot trust the answer of \"systemctl --user show agy-byom.service\": %w", parseErr)
+	}
+	return st, nil
+}
+
+// parseSystemdUnitState extracts the unit properties from `systemctl show`
+// output.
+//
+// An answer that is malformed or contradicts itself is refused: a property
+// that appears twice with two different values, or an active unit that
+// systemd does not know, cannot be used to decide that the unit file may be
+// deleted.
+func parseSystemdUnitState(out string) (systemdUnitState, error) {
+	var st systemdUnitState
+	seen := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			return st, fmt.Errorf("unexpected line %q in the output of \"systemctl --user show\"", trimmed)
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		switch key {
+		case "ActiveState", "UnitFileState", "LoadState":
+		default:
+			// A property nobody asked for.
+			continue
+		}
+		if strings.Contains(value, "=") {
+			return st, fmt.Errorf("\"systemctl --user show\" reported the malformed property %q", trimmed)
+		}
+		if previous, repeated := seen[key]; repeated && previous != value {
+			return st, fmt.Errorf("\"systemctl --user show\" reported %s=%q and %s=%q", key, previous, key, value)
+		}
+		seen[key] = value
+		switch key {
+		case "ActiveState":
+			st.ActiveState = value
+		case "UnitFileState":
+			st.UnitFileState = value
+		case "LoadState":
+			st.LoadState = value
+		}
+	}
+	switch st.ActiveState {
+	case "active", "activating", "reloading", "deactivating":
+		if st.LoadState == "not-found" {
+			return st, fmt.Errorf("\"systemctl --user show\" reported an active unit that systemd does not know (ActiveState=%q, LoadState=%q)", st.ActiveState, st.LoadState)
+		}
+	}
+	return st, nil
+}
+
+// uninstallSystemdUser stops and removes the systemd --user unit.
+//
+// The unit file is only deleted once systemd CONFIRMS that the unit is
+// stopped and no longer enabled. When the state cannot be confirmed (no user
+// bus, an unreachable systemd), the unit file is kept and an actionable
+// error is returned, because deleting it there would orphan a gateway that
+// keeps running.
+func uninstallSystemdUser(unitPath string) (string, error) {
+	unitPresent, err := systemdUnitFilePresent(unitPath)
+	if err != nil {
+		return "", err
+	}
+	kept := unitFileNote(unitPath, unitPresent)
+
+	var disableOut []byte
+	var disableErr error
+	if unitPresent {
+		disableOut, disableErr = runServiceCmd("systemctl", "--user", "disable", "--now", "agy-byom.service")
+		if disableErr != nil {
+			return "", fmt.Errorf("could not stop the systemd --user unit (disable: %w: %s); %s; run \"systemctl --user disable --now agy-byom.service\" manually, then retry",
+				disableErr, formatServiceCmdOutput(disableOut), kept)
+		}
+	}
+
+	state, showErr := readSystemdUnitState()
+	if showErr != nil {
+		return "", fmt.Errorf("could not confirm that the systemd --user unit was stopped (%w); %s; run \"systemctl --user disable --now agy-byom.service\" manually, then retry", showErr, kept)
+	}
+	if state.LoadState == "not-found" {
+		if unitPresent {
+			return "", fmt.Errorf("systemd does not know the unit %s although its file exists (disable: %s); kept the unit file at %s; run \"systemctl --user daemon-reload\", then retry",
+				unitPath, formatServiceCmdOutput(disableOut), unitPath)
+		}
+		// systemd knows no such unit and its file is gone: nothing can be
+		// left running. The answer must still PROVE that the unit is not
+		// active - a missing state is no proof - and a unit file state that
+		// says "enabled" would contradict the missing file.
+		switch state.ActiveState {
+		case "inactive", "failed":
+		default:
+			return "", fmt.Errorf("systemd reports no unit at %s but its state is %q/%q; check \"systemctl --user status agy-byom.service\", then retry",
+				unitPath, state.ActiveState, state.UnitFileState)
+		}
+		switch state.UnitFileState {
+		case "", "disabled":
+			// An empty unit file state is systemd's way of saying that
+			// there is no unit file at all - that matches the missing file
+			// on disk.
+		default:
+			return "", fmt.Errorf("systemd reports no unit at %s but its state is %q/%q; check \"systemctl --user status agy-byom.service\", then retry",
+				unitPath, state.ActiveState, state.UnitFileState)
+		}
+		return "No systemd --user unit was installed (nothing to remove): " + unitPath, nil
+	}
+	if !unitPresent {
+		return "", fmt.Errorf("systemd still has a unit loaded for %s although its file is gone (ActiveState=%q); stop it with \"systemctl --user disable --now agy-byom.service\", then retry",
+			unitPath, state.ActiveState)
+	}
+	if state.LoadState != "loaded" {
+		return "", fmt.Errorf("the systemd --user unit is in an unknown state (LoadState=%q, disable: %s); %s; check \"systemctl --user status agy-byom.service\", then retry",
+			state.LoadState, formatServiceCmdOutput(disableOut), kept)
+	}
+
+	switch state.ActiveState {
+	case "inactive", "failed":
+	case "active", "activating", "reloading", "deactivating":
+		return "", fmt.Errorf("the systemd --user unit is still %s (disable: %s); %s; stop it with \"systemctl --user disable --now agy-byom.service\", then retry",
+			state.ActiveState, formatServiceCmdOutput(disableOut), kept)
+	default:
+		return "", fmt.Errorf("the systemd --user unit is in an unknown state %q (disable: %s); %s; check \"systemctl --user status agy-byom.service\", then retry",
+			state.ActiveState, formatServiceCmdOutput(disableOut), kept)
+	}
+	switch state.UnitFileState {
+	case "disabled":
+	case "enabled", "enabled-runtime", "static", "linked", "linked-runtime", "alias", "generated", "transient":
+		return "", fmt.Errorf("the systemd --user unit is still %s (disable: %s); %s; run \"systemctl --user disable agy-byom.service\", then retry",
+			state.UnitFileState, formatServiceCmdOutput(disableOut), kept)
+	default:
+		return "", fmt.Errorf("could not confirm that the systemd --user unit is disabled (UnitFileState=%q, disable: %s); %s; check \"systemctl --user is-enabled agy-byom.service\", then retry",
+			state.UnitFileState, formatServiceCmdOutput(disableOut), kept)
+	}
+
+	if unitPresent {
+		if err := os.Remove(unitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("the systemd --user unit was stopped, but removing %s failed: %w", unitPath, err)
+		}
+	}
+	if out, err := runServiceCmd("systemctl", "--user", "daemon-reload"); err != nil {
+		return "", fmt.Errorf("removed %s, but \"systemctl --user daemon-reload\" failed (%w: %s); run it manually so systemd forgets the unit", unitPath, err, formatServiceCmdOutput(out))
+	}
+	return "Removed systemd --user unit: " + unitPath, nil
+}
+
+// systemdUnitFilePresent reports whether the unit file exists. A path that
+// cannot be inspected is an error: the caller must not delete what it cannot
+// see. Only a regular file is a unit file: a directory, a symbolic link, a
+// device or a socket at that path is refused instead of being removed.
+func systemdUnitFilePresent(unitPath string) (bool, error) {
+	info, err := os.Lstat(unitPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("could not inspect %s: %w", unitPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is %s, not a regular systemd unit file; refusing to remove it", unitPath, describeFileKind(info.Mode()))
+	}
+	return true, nil
+}
+
+// describeFileKind names the kind of a file that is not a regular one, so
+// the error tells the user what is in the way.
+func describeFileKind(mode os.FileMode) string {
+	switch {
+	case mode.IsDir():
+		return "a directory"
+	case mode&os.ModeSymlink != 0:
+		return "a symbolic link"
+	case mode&os.ModeSocket != 0:
+		return "a socket"
+	case mode&os.ModeDevice != 0:
+		return "a device"
+	case mode&os.ModeNamedPipe != 0:
+		return "a named pipe"
+	case mode&os.ModeIrregular != 0:
+		return "an irregular file"
+	default:
+		return "not a regular file"
+	}
+}
+
+// unitFileNote describes what happened to the unit file. A file that was
+// never there must not be reported as "kept".
+func unitFileNote(unitPath string, unitPresent bool) string {
+	if unitPresent {
+		return "kept the unit file at " + unitPath
+	}
+	return "there is no unit file at " + unitPath
+}
+
 // windowsStopServeScript stops every agy-byom.exe whose command line runs the
 // serve subcommand, except the process with pid self.
 func windowsStopServeScript(self int) string {
@@ -241,6 +501,14 @@ func installSystemdUser(absBin string) (string, error) {
 	if err := os.MkdirAll(unitDir, 0o755); err != nil {
 		return "", err
 	}
+	envLine, err := systemdConfigDirLine()
+	if err != nil {
+		return "", err
+	}
+	quotedBin, err := quoteSystemdExecStart(absBin)
+	if err != nil {
+		return "", err
+	}
 	unitPath := filepath.Join(unitDir, "agy-byom.service")
 	content := fmt.Sprintf(`[Unit]
 Description=Antigravity BYOM Local Gateway (agy-byom)
@@ -248,7 +516,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s serve
+%sExecStart=%s serve
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -256,7 +524,7 @@ PrivateTmp=true
 
 [Install]
 WantedBy=default.target
-`, quoteSystemdArg(absBin))
+`, envLine, quotedBin)
 	if err := os.WriteFile(unitPath, []byte(content), 0o644); err != nil {
 		return "", err
 	}
@@ -388,6 +656,18 @@ func buildWindowsStartupVBS(absBin string) string {
 func quoteSystemdArg(s string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	return `"` + replacer.Replace(s) + `"`
+}
+
+// quoteSystemdExecStart quotes the binary path for the ExecStart= line and
+// rejects values that could inject another directive into the unit file.
+//
+// The percent sign is doubled as well: systemd expands % specifiers in the
+// command line, so a literal percent has to be written as %%.
+func quoteSystemdExecStart(s string) (string, error) {
+	if strings.ContainsAny(s, "\x00\r\n") {
+		return "", fmt.Errorf("binary path %q contains a character that cannot be written to a systemd unit", s)
+	}
+	return quoteSystemdArg(strings.ReplaceAll(s, "%", "%%")), nil
 }
 
 func xmlEscape(s string) string {

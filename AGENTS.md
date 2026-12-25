@@ -17,5 +17,6 @@ Single-context repo (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/
 - Architecture & module map → `docs/ARCHITECTURE.md`.
 - Editing `plugin/` → run `make sync-plugin` to mirror `internal/plugin/dist/`; run `agy-byom install-plugin --source ./plugin` to sync local Antigravity.
 - Editing model catalog / routing / IDE sync → review `internal/server/cloudcode.go`, `internal/router/router.go`, and `internal/antigravity/settings.go` together.
+- Editing subagent detection or model discovery → review `internal/protocol/anthropic.go`, `internal/server/api.go`, `internal/auth/codex.go`, and `plugin/sidecars/byom_studio/src/ui.tmpl.html` together.
 - Reviewing diffs → enforce `CODING_STANDARDS.md`.
 - Before committing → run `make check` and `go test -race -count=1 ./...`.

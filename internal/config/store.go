@@ -25,6 +25,7 @@ type persistedProvider struct {
 	BaseURL       string            `json:"baseUrl"`
 	AuthType      string            `json:"auth"`
 	APIKeyRaw     string            `json:"apiKey"`
+	FastMode      bool              `json:"fastMode,omitempty"`
 	AccountID     string            `json:"accountId,omitempty"`
 	CustomHeaders map[string]string `json:"customHeaders,omitempty"`
 	Source        string            `json:"source,omitempty"`
@@ -624,6 +625,7 @@ func toPersisted(cfg Config) persistedConfig {
 			AuthType:      p.AuthType,
 			APIKeyRaw:     p.APIKey.Expose(),
 			AccountID:     p.AccountID,
+			FastMode:      p.FastMode,
 			CustomHeaders: cloneMap(p.CustomHeaders),
 			Source:        p.Source,
 			Models:        append([]ModelConfig{}, p.Models...),
@@ -662,6 +664,7 @@ func fromPersisted(pc persistedConfig) Config {
 			AuthType:      p.AuthType,
 			APIKey:        NewSecret(p.APIKeyRaw),
 			AccountID:     p.AccountID,
+			FastMode:      p.FastMode,
 			CustomHeaders: cloneMap(p.CustomHeaders),
 			Source:        p.Source,
 			Models:        append([]ModelConfig{}, p.Models...),

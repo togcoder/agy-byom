@@ -59,6 +59,10 @@ type fixEnv struct {
 	ReloadGateway  func() error // optional: tell a running gateway to re-read the vault
 	PendingSync    func(config.Config) int
 	ApplySync      func(config.Config) error
+	// RepairBlocked reports whether the Antigravity settings files cannot be
+	// rewritten automatically (unreadable, malformed or of an unexpected
+	// shape). It is optional: when it is nil nothing is blocked.
+	RepairBlocked  func(config.Config) (bool, string)
 	PluginOutdated func() (bool, string)
 	RefreshPlugin  func() error
 	Sleep          func(time.Duration) // optional; nil means do not wait
@@ -144,6 +148,17 @@ func fixGateway(e fixEnv) fixResult {
 
 func fixSync(e fixEnv, cfg config.Config) fixResult {
 	r := fixResult{Name: "antigravity-sync"}
+	if e.RepairBlocked != nil {
+		if blocked, reason := e.RepairBlocked(cfg); blocked {
+			// The note carries the short cause (unreadable, not valid JSON,
+			// unexpected shape); the message must not claim more than that.
+			detail := "the Antigravity settings file cannot be used"
+			if reason != "" {
+				detail += " (" + reason + ")"
+			}
+			return fixResult{r.Name, fixManual, detail + ": agy-byom will not rewrite that file automatically. Open it, fix or move it aside, then run `agy-byom fix` again."}
+		}
+	}
 	pending := e.PendingSync(cfg)
 	if pending == 0 {
 		return r
@@ -261,14 +276,8 @@ func realFixEnv(store *config.Store) fixEnv {
 			resp.Body.Close()
 			return nil
 		},
-		PendingSync: func(cfg config.Config) int {
-			st := antigravity.GetSyncStatus(cfg)
-			n := len(st.PendingKeys) + len(st.Hub.PendingKeys)
-			if n == 0 && len(expectedPickerModels(cfg)) > 0 && !st.DesktopHook.Installed {
-				n = 1 // models are enabled but the desktop env hook is missing
-			}
-			return n
-		},
+		PendingSync:   pendingAntigravityItems,
+		RepairBlocked: antigravityRepairBlocked,
 		ApplySync: func(cfg config.Config) error {
 			_, err := antigravity.ApplySync(cfg)
 			return err
@@ -300,18 +309,95 @@ func realFixEnv(store *config.Store) fixEnv {
 
 const reportHint = "Not everything could be fixed automatically. Run `agy-byom report` to prepare a redacted report you can send to the maintainer (nothing is sent automatically)."
 
+// gatewayIntegrationApplies reports whether the Antigravity integration owns
+// the settings files at all: a BYOM model is enabled or an orchestrator
+// override is on. It mirrors the rule of internal/antigravity, which reports
+// the same thing through SyncStatus.HookRequired (without the Windows
+// exception, where the user environment replaces the shell hook).
+func gatewayIntegrationApplies(cfg config.Config) bool {
+	if len(expectedPickerModels(cfg)) > 0 {
+		return true
+	}
+	return cfg.Antigravity.UnlockOrchestrator || len(cfg.Antigravity.ExtraOrchestrators) > 0
+}
+
+// pendingAntigravityItems counts what the Antigravity sync still has to do:
+// the model keys of the CLI and the hub settings file, the shell hook when
+// this configuration needs it, and the IDE settings when they are simply not
+// in sync.
+func pendingAntigravityItems(cfg config.Config) int {
+	st := antigravity.GetSyncStatus(cfg)
+	n := len(st.PendingKeys) + len(st.Hub.PendingKeys)
+	if hookPending(st) {
+		n++
+	}
+	if ideSyncPending(cfg, st.IDE) {
+		n++
+	}
+	return n
+}
+
+// hookPending reports whether the shell hook is still missing. A hook whose
+// state could not be looked up is never pending: the command must not claim
+// it repaired something it could not check.
+func hookPending(st antigravity.SyncStatus) bool {
+	return st.HookRequired && !st.DesktopHook.Installed && st.DesktopHook.EnvError == ""
+}
+
+// antigravityRepairBlocked reports whether the Antigravity settings files
+// cannot be rewritten automatically, with the short cause.
+func antigravityRepairBlocked(cfg config.Config) (bool, string) {
+	st := antigravity.GetSyncStatus(cfg)
+	if !st.RepairBlocked {
+		return false, ""
+	}
+	return true, st.Note
+}
+
+// ideSyncPending reports whether the IDE settings file is something agy-byom
+// can repair: the IDE is installed, the gateway integration applies to it and
+// its settings are simply not in sync.
+//
+// A missing file, a deliberate user override, an unreadable or malformed file
+// and a broken ownership sidecar are states only the user can decide: they
+// are never counted as pending, and agy-byom does not rewrite them.
+func ideSyncPending(cfg config.Config, ide antigravity.IDESyncStatus) bool {
+	if !ide.Installed {
+		return false
+	}
+	if !gatewayIntegrationApplies(cfg) {
+		return false
+	}
+	switch ide.SettingsState {
+	case antigravity.IDESettingsStateNotInSync:
+		return true
+	case "":
+		// No state reported (an older status): only a file that exists and
+		// is not in sync can be repaired.
+		return ide.SettingsExists && !ide.InSync
+	default:
+		return false
+	}
+}
+
 func cmdFix(args []string) error {
-	fs := flag.NewFlagSet("fix", flag.ExitOnError)
+	fs := flag.NewFlagSet("fix", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
-	_ = fs.Parse(args)
+	if stop, err := parseDiagnosticFlags(fs, args); stop {
+		if errors.Is(err, flag.ErrHelp) {
+			printFlagSetUsage(fs)
+			return nil
+		}
+		return diagnosticFlagError(hasJSONFlag(args), "fix", err)
+	}
 
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
-		return err
+		return updateCLIError(*jsonOut, err)
 	}
 	if !store.Exists() {
-		return errors.New("no config vault yet: run `agy-byom install` first")
+		return updateCLIError(*jsonOut, errors.New("no config vault yet: run `agy-byom install` first"))
 	}
 	results := runFixes(realFixEnv(store))
 	unresolved := hasUnresolved(results)
