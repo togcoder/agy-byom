@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"agy-byom/internal/antigravity"
 )
@@ -18,7 +19,19 @@ const winCreateNoWindow = 0x08000000
 var (
 	kernel32Supervise = syscall.NewLazyDLL("kernel32.dll")
 	procGetConsoleWin = kernel32Supervise.NewProc("GetConsoleWindow")
+	procConsoleProcs  = kernel32Supervise.NewProc("GetConsoleProcessList")
+	procFreeConsole   = kernel32Supervise.NewProc("FreeConsole")
 )
+
+// leaveOwnConsole closes the terminal window that Windows opens for a console
+// program started from the Run key at sign-in. In a shell the user opened, the
+// shell is attached too, so the count is above one and nothing changes.
+func leaveOwnConsole() {
+	var pids [2]uint32
+	if n, _, _ := procConsoleProcs.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids))); n == 1 {
+		_, _, _ = procFreeConsole.Call()
+	}
+}
 
 func hasWindowsConsole() bool {
 	hwnd, _, _ := procGetConsoleWin.Call()
@@ -26,6 +39,7 @@ func hasWindowsConsole() bool {
 }
 
 func openSupervisorLogStreams() (stdout, stderr io.Writer, closeFn func()) {
+	leaveOwnConsole()
 	if hasWindowsConsole() {
 		return os.Stdout, os.Stderr, func() {}
 	}
