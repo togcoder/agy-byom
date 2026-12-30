@@ -42,6 +42,16 @@
 
 ---
 
+> [!NOTE]
+> **This is togcoder's build of [minhdevtry/agy-byom](https://github.com/minhdevtry/agy-byom).** The project and nearly all of the code are the original author's. Unless you need the changes below, install the original: the commands on this page do exactly that.
+>
+> What this build adds:
+> - **Long chats keep working** on providers that limit turns or request size. Older history is compacted before it is sent.
+> - **Faster start-up calls**, because the configuration Antigravity asks for repeatedly is cached.
+> - **Calmer on Windows.** Settings are written again when another program has the file open, and no terminal window stays open after sign-in.
+>
+> It follows upstream v1.6.0. To use it, build from source as described [below](#build-from-source--contributing).
+
 ## Install in one command
 
 **Any OS with Node.js 18+** (recommended):
