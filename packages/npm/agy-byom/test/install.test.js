@@ -37,17 +37,19 @@ function tmpDir(t) {
 test('assetName matches the release asset names', () => {
   assert.equal(assetName('linux', 'x64'), 'agy-byom-linux-amd64');
   assert.equal(assetName('linux', 'arm64'), 'agy-byom-linux-arm64');
+  assert.equal(assetName('android', 'arm64'), 'agy-byom-android-arm64');
   assert.equal(assetName('darwin', 'arm64'), 'agy-byom-darwin-arm64');
   assert.equal(assetName('win32', 'x64'), 'agy-byom-windows-amd64.exe');
 });
 
 test('assetName rejects platforms with no published build', () => {
   assert.throws(() => assetName('win32', 'arm64'), /No Windows arm64 build/);
+  assert.throws(() => assetName('android', 'x64'), /Only an arm64 build/);
   assert.throws(() => assetName('freebsd', 'x64'), /Unsupported/);
   assert.throws(() => assetName('linux', 'ia32'), /Unsupported/);
 });
 
-test('defaultBinDir follows get.sh and get.ps1', () => {
+test('defaultBinDir follows get.sh and get.cmd', () => {
   assert.equal(defaultBinDir('linux', {}, '/home/u'), path.join('/home/u', '.local', 'bin'));
   assert.equal(defaultBinDir('win32', { LOCALAPPDATA: 'C:\\L' }, 'C:\\U'), path.join('C:\\L', 'agy-byom', 'bin'));
   assert.equal(defaultBinDir('linux', { AGY_BYOM_BIN_DIR: '/opt/bin' }, '/home/u'), '/opt/bin');

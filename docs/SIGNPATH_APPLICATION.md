@@ -1,4 +1,6 @@
-# SignPath Foundation application — draft, not submitted
+# SignPath Foundation application — original draft
+
+> **Historical note.** This draft and checklist were written before applying. The application has since gone ahead: test signing is set up and SignPath is reviewing it. Releases are still unsigned. Current status: [Code signing policy](CODE_SIGNING.md).
 
 **Project:** [agy-byom](https://github.com/minhdevtry/agy-byom) · [MIT](https://github.com/minhdevtry/agy-byom/blob/main/LICENSE) · [Releases](https://github.com/minhdevtry/agy-byom/releases) · [Privacy policy](https://github.com/minhdevtry/agy-byom/blob/main/PRIVACY.md) · [Code signing policy](https://github.com/minhdevtry/agy-byom/blob/main/docs/CODE_SIGNING.md)
 

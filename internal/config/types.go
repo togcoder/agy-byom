@@ -47,7 +47,7 @@ type ProviderConfig struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
 	Enabled       bool              `json:"enabled"`
-	API           string            `json:"api"`     // "anthropic-messages", "openai-compatible", or "openai-responses"
+	API           string            `json:"api"`     // "anthropic-messages", "openai-compatible", "openai-responses", "gemini-native", or "kiro"
 	BaseURL       string            `json:"baseUrl"` // e.g., https://api.example.com
 	AuthType      string            `json:"auth"`    // "apiKey", "bearer", "none", or "chatgpt-oauth"
 	APIKey        SecretString      `json:"apiKey"`  // Redacted on standard MarshalJSON
@@ -77,8 +77,26 @@ func (p ProviderConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// GeminiModelThinks guesses from its ID whether Google's model listing would
+// mark a model "thinking", for models added without a listing. Keep in step with
+// geminiModelThinks in the Studio.
+func GeminiModelThinks(id string) bool {
+	name := strings.ToLower(id[strings.LastIndex(id, "/")+1:])
+	for _, part := range []string{"-tts", "transcribe", "embedding"} {
+		if strings.Contains(name, part) {
+			return false
+		}
+	}
+	for _, prefix := range []string{"gemini-1.", "gemini-2.0", "gemini-2.5-flash-image", "gemma-1", "gemma-2", "gemma-3", "lyria-3", "antigravity-"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeAPIType maps common provider API dialect aliases to the canonical
-// values accepted by ValidateConfig ("anthropic-messages", "openai-compatible", or "openai-responses").
+// values accepted by ValidateConfig ("anthropic-messages", "openai-compatible", "openai-responses", "gemini-native", or "kiro").
 func NormalizeAPIType(api string) string {
 	switch strings.ToLower(strings.TrimSpace(api)) {
 	case "", "anthropic", "anthropic-messages":
@@ -87,6 +105,8 @@ func NormalizeAPIType(api string) string {
 		return "openai-compatible"
 	case "openai-responses", "responses":
 		return "openai-responses"
+	case "gemini", "gemini-native", "google-genai", "genai":
+		return "gemini-native"
 	case "kiro", "kiro-subscription", "codewhisperer":
 		return "kiro"
 	default:
@@ -95,7 +115,7 @@ func NormalizeAPIType(api string) string {
 }
 
 type ThinkingConfig struct {
-	Mode         string   `json:"mode"`         // "anthropic-adaptive", "enabled", "off"
+	Mode         string   `json:"mode"`         // "anthropic-adaptive", "gemini-level", "enabled", "off"
 	Efforts      []string `json:"efforts"`      // e.g., ["minimal","low","medium","high","xhigh","max"]
 	DefaultLevel string   `json:"defaultLevel"` // e.g., "high"
 	BudgetTokens int      `json:"budgetTokens,omitempty"`
@@ -114,7 +134,7 @@ type ModelConfig struct {
 	Name              string              `json:"name"`  // Human-readable name
 	Enabled           bool                `json:"enabled"`
 	Hidden            bool                `json:"hidden,omitempty"` // Keep routable (fallbackOrder/tierMap/subagentRoutes) but omit from the Antigravity catalog and settings.json
-	Inputs            []string            `json:"inputs"`           // ["text"], ["text","image","video"]
+	Inputs            []string            `json:"inputs"`           // ["text"], ["text","image","audio","video"]
 	Reasoning         bool                `json:"reasoning"`
 	Thinking          ThinkingConfig      `json:"thinking"`
 	ContextWindow     int                 `json:"contextWindow"`
@@ -127,6 +147,7 @@ type ModelConfig struct {
 	PreserveReasoning bool                `json:"preserveReasoning,omitempty"`
 	CompactionEffort  string              `json:"compactionEffort,omitempty"`
 	SystemPrompt      string              `json:"systemPrompt,omitempty"`
+	StopSequences     []string            `json:"stopSequences,omitempty"`
 	Pricing           *ModelPricingConfig `json:"pricing,omitempty"`
 }
 
@@ -158,6 +179,15 @@ type SubagentRouteConfig struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+type FallbackPoolConfig struct {
+	Models   []string `json:"models"`
+	Isolated *bool    `json:"isolated,omitempty"` // Default true: keep failover strictly inside this pool
+}
+
+func (p FallbackPoolConfig) IsIsolated() bool {
+	return p.Isolated == nil || *p.Isolated
+}
+
 type RoutingConfig struct {
 	DefaultModel           string                         `json:"defaultModel"` // "provider/model" or alias
 	TierMap                map[string]string              `json:"tierMap"`      // flash, flash_lite, pro -> "provider/model"
@@ -171,6 +201,7 @@ type RoutingConfig struct {
 	MultimodalModel        string                         `json:"multimodalModel"`     // e.g., "qwen/qwen4-max"
 	FallbackEnabled        bool                           `json:"fallbackEnabled"`
 	FallbackOrder          []string                       `json:"fallbackOrder"`                // Ordered list of "provider/model"
+	FallbackPools          map[string]FallbackPoolConfig  `json:"fallbackPools,omitempty"`      // Named failover pools ("pool": {"models": [...], "isolated": true})
 	FallbackOnStatuses     []string                       `json:"fallbackOnStatuses,omitempty"` // Extra upstream statuses that continue to the next fallback: "400".."599", "4xx", "5xx", "any". Empty keeps transport errors, 5xx, 429, 408 and context-budget overflow
 	PromptCacheControl     bool                           `json:"promptCacheControl"`           // Inject Anthropic ephemeral cache_control breakpoints
 }
@@ -302,7 +333,7 @@ func AutoConfigureSmartRouting(cfg *Config) {
 			allRefs = append(allRefs, ref)
 			lower := strings.ToLower(m.ID + " " + m.Name)
 
-			if m.SupportsMedia("image") || m.SupportsMedia("video") {
+			if m.SupportsMedia("image") || m.SupportsMedia("audio") || m.SupportsMedia("video") {
 				if multiRef == "" {
 					multiRef = ref
 				}

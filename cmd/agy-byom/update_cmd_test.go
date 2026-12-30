@@ -32,6 +32,8 @@ func withUpdateTestSeams(t *testing.T, apiBase string) {
 	origSwap := swapBinaryFn
 	origRun := runTargetCmdFn
 	origRestart := restartServiceFn
+	origMigrate := migrateAutostartFn
+	migrateAutostartFn = func(string) error { return nil }
 	origExe := osExecutable
 
 	updateAPIBaseURL = apiBase
@@ -44,6 +46,7 @@ func withUpdateTestSeams(t *testing.T, apiBase string) {
 		swapBinaryFn = origSwap
 		runTargetCmdFn = origRun
 		restartServiceFn = origRestart
+		migrateAutostartFn = origMigrate
 		osExecutable = origExe
 	})
 }
@@ -329,6 +332,35 @@ func TestUpdateApplyEndToEndVerifiedStageAndFinish(t *testing.T) {
 	}
 	if res["ok"] != true || res["updated"] != true || res["restarted"] != true || res["targetVersion"] != "99.2.0" {
 		t.Fatalf("unexpected update JSON response: %+v", res)
+	}
+}
+
+// v1.5.13 starts the new binary with `_finish-update --restart` while its only
+// autostart is Startup\agy-byom.vbs, so the migration must precede the restart.
+func TestFinishUpdateMigratesAutostartBeforeRestart(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		withUpdateTestSeams(t, "")
+		var order []string
+		swapBinaryFn = func(string, string) error { return nil }
+		runTargetCmdFn = func(string, ...string) error { return nil }
+		migrateAutostartFn = func(target string) error {
+			order = append(order, "migrate "+target)
+			return nil
+		}
+		restartServiceFn = func() (bool, error) {
+			order = append(order, "restart")
+			return true, nil
+		}
+		if _, err := finishUpdate(finishUpdateOpts{StagedPath: "staged", TargetPath: "target", Restart: restart}); err != nil {
+			t.Fatalf("finishUpdate: %v", err)
+		}
+		var want []string
+		if restart {
+			want = []string{"migrate target", "restart"}
+		}
+		if !slices.Equal(order, want) {
+			t.Fatalf("restart=%v: order = %q, want %q", restart, order, want)
+		}
 	}
 }
 

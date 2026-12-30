@@ -52,9 +52,10 @@ type ResponsesInputMessage struct {
 }
 
 type ResponsesInputPart struct {
-	Type     string `json:"type"` // "input_text", "input_image", "output_text"
+	Type     string `json:"type"` // "input_text", "input_image", "input_audio", "output_text"
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
+	AudioURL string `json:"audio_url,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 }
 
@@ -314,6 +315,12 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 			case p.InlineData != nil && isMimePrefix(p.InlineData.MimeType, "image/") && opts.Model.SupportsMedia("image"):
 				addImage(ResponsesInputPart{Type: "input_image", ImageURL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data), Detail: "auto"})
 			case p.InlineData != nil:
+				if opts.CodexBackend && (opts.Model.SupportsMedia("audio") || (isMimePrefix(p.InlineData.MimeType, "video/") && opts.Model.SupportsMedia("video"))) {
+					if audioMIME := codexInlineAudioMIME(p.InlineData.MimeType, p.InlineData.Data); audioMIME != "" {
+						addImage(ResponsesInputPart{Type: "input_audio", AudioURL: fmt.Sprintf("data:%s;base64,%s", audioMIME, strings.TrimSpace(p.InlineData.Data))})
+						return
+					}
+				}
 				addText(fmt.Sprintf("[Attached inline media (%s) — not supported by selected model or transport]", p.InlineData.MimeType))
 			case p.FileData != nil && strings.TrimSpace(p.FileData.FileURI) == "":
 				return
@@ -519,6 +526,13 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 			out.Reasoning = &ResponsesReasoning{Effort: mapResponsesEffort(effort)}
 			if opts.CodexBackend && out.Reasoning.Effort != "none" {
 				out.Reasoning.Summary = "auto"
+			}
+		} else if strings.EqualFold(effort, "off") && declaresOff(opts.Model) {
+			// Codex has no "none", so it gets its lowest effort.
+			if opts.CodexBackend {
+				out.Reasoning = &ResponsesReasoning{Effort: "low", Summary: "auto"}
+			} else {
+				out.Reasoning = &ResponsesReasoning{Effort: "none"}
 			}
 		}
 	}

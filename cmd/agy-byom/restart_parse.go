@@ -81,6 +81,66 @@ func parseWindowsProcs(b []byte) ([]rawProc, error) {
 	return procs, nil
 }
 
+// windowsCommandLineArgs splits a Windows process command line and drops argv[0]
+// so the returned slice can be passed directly to exec.Command(exe, args...).
+func windowsCommandLineArgs(cmdLine string) []string {
+	var args []string
+	var cur strings.Builder
+	inQuote := false
+	inToken := false
+	n := len(cmdLine)
+	for i := 0; i < n; i++ {
+		c := cmdLine[i]
+		if c == '\\' {
+			backslashes := 0
+			for i < n && cmdLine[i] == '\\' {
+				backslashes++
+				i++
+			}
+			if i < n && cmdLine[i] == '"' {
+				for j := 0; j < backslashes/2; j++ {
+					cur.WriteByte('\\')
+				}
+				if backslashes%2 == 1 {
+					cur.WriteByte('"')
+				} else {
+					inQuote = !inQuote
+				}
+				inToken = true
+			} else {
+				for j := 0; j < backslashes; j++ {
+					cur.WriteByte('\\')
+				}
+				inToken = true
+				i--
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			inToken = true
+			continue
+		}
+		if !inQuote && (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteByte(c)
+		inToken = true
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	if len(args) <= 1 {
+		return nil
+	}
+	return args[1:]
+}
+
 // statParentPID extracts the parent pid (4th field) of /proc/<pid>/stat.
 func statParentPID(stat string) int {
 	i := strings.LastIndexByte(stat, ')')

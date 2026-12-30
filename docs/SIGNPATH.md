@@ -1,5 +1,7 @@
 # SignPath Foundation: Windows signing assessment
 
+> **Historical note.** This assessment was written before applying. The application has since gone ahead: test signing is set up and SignPath is reviewing it. Releases are still unsigned. Current status: [Code signing policy](CODE_SIGNING.md).
+
 **Worth asking, not guaranteed.** The [MIT license](../LICENSE), [documented functionality](../README.md#what-it-does) and [Windows release target](../.github/workflows/release.yml) support an application for `agy-byom-windows-amd64.exe` only, not Google’s client. The Foundation’s [draft code of conduct](https://signpath.org/terms) also requires active maintenance, an existing release in the requested format, qualifying open-source components, repository control and verifiable reputation. The certificate would name SignPath Foundation as publisher.
 
 **Before applying**, disclose how this independent Antigravity plugin [adds an optional Orchestrator](../README.md#unlock-orchestrator-and-swarm) and ask the Foundation to assess its rule against circumventing security measures. Explain provider traffic, credential handling, installation changes and uninstall behavior. Check the [requirements](https://signpath.org/terms) for user warnings, privacy disclosures, team MFA, reviewer and approver roles, a public code signing policy, verifiable builds and enforced product/version metadata.

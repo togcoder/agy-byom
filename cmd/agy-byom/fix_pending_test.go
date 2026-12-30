@@ -235,3 +235,27 @@ func TestFixJSONMissingVaultIsOneObject(t *testing.T) {
 		t.Fatalf("no human error line next to the JSON object:\n%s", stderr)
 	}
 }
+
+func TestWindowsUserEnvPending(t *testing.T) {
+	cases := []struct {
+		name      string
+		goos      string
+		noUserEnv string
+		userEnv   bool
+		want      bool
+	}{
+		{"windows missing user env", "windows", "", false, true},
+		{"windows active user env", "windows", "", true, false},
+		{"windows opted out", "windows", "1", false, false},
+		{"linux ignored", "linux", "", false, false},
+		{"darwin ignored", "darwin", "", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := antigravity.SyncStatus{DesktopHook: antigravity.DesktopHookStatus{UserEnv: tc.userEnv}}
+			if got := windowsUserEnvPending(tc.goos, tc.noUserEnv, st); got != tc.want {
+				t.Fatalf("windowsUserEnvPending = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

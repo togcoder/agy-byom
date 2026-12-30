@@ -35,13 +35,50 @@ function block(binDir, home, fish) {
   return `${BEGIN}\n${line}\n${END}\n`;
 }
 
-const WIN_SCRIPT = [
-  '$d = $Env:AGY_BYOM_NEWDIR',
-  "$p = [Environment]::GetEnvironmentVariable('Path','User')",
-  "if ($null -eq $p) { $p = '' }",
-  "$has = ($p -split ';') | Where-Object { $_.TrimEnd('\\') -ieq $d.TrimEnd('\\') }",
-  "if ($has) { 'already' } else { $n = if ($p) { $p.TrimEnd(';') + ';' + $d } else { $d }; [Environment]::SetEnvironmentVariable('Path', $n, 'User'); 'added' }",
-].join('; ');
+const REG_PATH_LINE = /^\s*Path\s+(REG_EXPAND_SZ|REG_SZ)\s*(.*)$/i;
+
+function parseWinUserPath(output) {
+  const lines = String(output || '').split(/\r?\n/);
+  for (const line of lines) {
+    const m = line.match(REG_PATH_LINE);
+    if (m) return { type: m[1].toUpperCase(), value: m[2] };
+  }
+  return null;
+}
+
+function isMissingRegValue(res) {
+  const text = `${res.stderr || ''}\n${res.stdout || ''}`;
+  return /unable to find the specified registry/i.test(text);
+}
+
+// Updates HKCU\Environment\Path via reg.exe (zero PowerShell), preserving
+// REG_EXPAND_SZ/REG_SZ and avoiding leading, trailing, or duplicate semicolons.
+function ensureWinUserPath(binDir, spawn) {
+  const q = spawn('reg.exe', ['query', 'HKCU\\Environment', '/v', 'Path'], { encoding: 'utf8' });
+  if (q.error) return { status: 'failed', detail: q.error.message };
+
+  let regType = 'REG_EXPAND_SZ';
+  let current = '';
+  if (q.status === 0) {
+    const parsed = parseWinUserPath(q.stdout);
+    if (parsed) {
+      regType = parsed.type;
+      current = parsed.value;
+    }
+  } else if (!isMissingRegValue(q)) {
+    return { status: 'failed', detail: String(q.stderr || q.stdout || '').trim() || `reg.exe query exited ${q.status}` };
+  }
+
+  if (onPath(current, binDir, 'win32')) return { status: 'already' };
+
+  const cleaned = current.trim().replace(/^;+|;+$/g, '');
+  const next = cleaned ? `${cleaned};${binDir}` : binDir;
+  const a = spawn('reg.exe', ['add', 'HKCU\\Environment', '/v', 'Path', '/t', regType, '/d', next, '/f'], { encoding: 'utf8' });
+  if (a.error || a.status !== 0) {
+    return { status: 'failed', detail: (a.error && a.error.message) || String(a.stderr || a.stdout || '').trim() || `reg.exe add exited ${a.status}` };
+  }
+  return { status: 'added', detail: 'your user PATH' };
+}
 
 // Puts binDir on the user's PATH for future terminals. It never touches the
 // running process and never edits a file twice. Set AGY_BYOM_NO_MODIFY_PATH=1
@@ -51,12 +88,7 @@ function ensureOnPath({ platform, vars, binDir, home = os.homedir(), spawn = spa
   if (onPath(vars.PATH, binDir, platform)) return { status: 'already' };
 
   if (platform === 'win32') {
-    const r = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_SCRIPT], {
-      env: { ...vars, AGY_BYOM_NEWDIR: binDir },
-      encoding: 'utf8',
-    });
-    if (r.error || r.status !== 0) return { status: 'failed', detail: (r.error && r.error.message) || String(r.stderr || '').trim() };
-    return { status: String(r.stdout).includes('already') ? 'already' : 'added', detail: 'your user PATH' };
+    return ensureWinUserPath(binDir, spawn);
   }
 
   const touched = [];

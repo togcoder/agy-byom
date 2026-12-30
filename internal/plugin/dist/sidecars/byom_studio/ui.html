@@ -1186,6 +1186,20 @@
   .subagent-grid { display: grid; grid-template-columns: 1fr; gap: 10px; transition: opacity 0.15s ease; }
   .subagent-grid.is-disabled { opacity: 0.56; }
   .subagent-mode-row { border: 1px solid var(--by-line); border-radius: var(--r-md); padding: 10px; min-width: 0; }
+  .rt-pools-box { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--by-line); }
+  .rt-pools-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 2px 2px 7px; border-bottom: 1px solid var(--by-line); }
+  .rt-pool-heading { flex: 1; min-width: 0; }
+  .rt-pool-title { font-size: var(--text-2xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--by-fg-2); }
+  .rt-pools-list { display: flex; flex-direction: column; }
+  .rt-pool-card { border: 0; border-bottom: 1px solid var(--by-line); border-radius: var(--r-md); padding: 10px 6px; background: transparent; display: flex; flex-direction: column; gap: 8px; min-width: 0; transition: background-color 0.12s ease; }
+  .rt-pool-card:hover { background: var(--by-hover); }
+  .rt-pool-card:last-child { border-bottom: 0; }
+  .rt-pool-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rt-pool-head .rt-pool-name { flex: 1; min-width: 140px; font-weight: 500; }
+  .rt-pool-iso { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--by-fg-muted); }
+  .rt-pool-remove { flex: none; color: var(--by-fg-muted); }
+  .rt-pools-empty { padding: 8px 2px 2px; }
+  @media (max-width: 460px) { .rt-pool-card { padding: 8px 4px; } }
   .subagent-mode-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
   .subagent-mode-name { font-size: var(--text-sm); font-weight: 600; }
   .subagent-status { min-height: 1.3em; margin-top: 6px; }
@@ -1866,6 +1880,16 @@
           <div class="grid-1" style="margin-top:8px;">
             <div class="field"><label for="rt-mm-model" data-i18n="routing.mm_model">Multimodal target model</label><select id="rt-mm-model"></select></div>
             <div class="field"><label for="rt-fallback-order"><span data-i18n="routing.fallback_order_prefix">Fallback order (one</span> <code>provider/model</code> <span data-i18n="routing.fallback_order_suffix">per line)</span></label><textarea id="rt-fallback-order" rows="3"></textarea></div>
+            <div class="field rt-pools-box" id="rt-fallback-pools-box">
+              <div class="rt-pools-head">
+                <div class="rt-pool-heading">
+                  <label class="rt-pool-title" data-i18n="routing.fallback_pools_label">Fallback pools (isolated by pool)</label>
+                  <div class="mut" data-i18n="routing.fallback_pools_desc">Keep failover within each named pool instead of jumping to the global fallback order.</div>
+                </div>
+                <button type="button" class="ghost-btn sm rt-pool-add" id="btn-add-fallback-pool" data-i18n="routing.fallback_pools_add">+ Add pool</button>
+              </div>
+              <div id="rt-fallback-pools-list" class="rt-pools-list"></div>
+            </div>
           </div>
           <div class="divider"></div>
           <div class="toggle-row">
@@ -2240,6 +2264,7 @@ const I18N = {
     "model.badge_reasoning": "reasoning",
     "model.badge_vision": "vision",
     "model.budget_tokens": "Budget tokens (if enabled)",
+    "model.cap_audio": "Audio",
     "model.cap_executor": "Executor",
     "model.cap_hidden": "Hidden (routing-only)",
     "model.cap_hidden_title": "Keep enabled for routing/fallback without exposing in Antigravity picker or model discovery",
@@ -2406,6 +2431,15 @@ const I18N = {
     "routing.fallback_enabled": "Automatic fallback on 429 / 5xx",
     "routing.fallback_order_prefix": "Fallback order (one",
     "routing.fallback_order_suffix": "per line)",
+    "routing.fallback_pools_add": "+ Add pool",
+    "routing.fallback_pools_desc": "Keep failover within each named pool instead of jumping to the global fallback order.",
+    "routing.fallback_pools_duplicate_name": "Fallback pool names must be unique. “{name}” is used more than once.",
+    "routing.fallback_pools_empty": "No fallback pools configured. Click + Add pool to create one.",
+    "routing.fallback_pools_isolated": "Isolated",
+    "routing.fallback_pools_label": "Fallback pools (isolated by pool)",
+    "routing.fallback_pools_models_placeholder": "One provider/model per line",
+    "routing.fallback_pools_name_placeholder": "Pool name (e.g. gemini-38-flash)",
+    "routing.fallback_pools_remove": "Remove",
     "routing.feed_account_title": "ChatGPT account",
     "routing.feed_all": "All",
     "routing.feed_cached": "Cached",
@@ -2866,6 +2900,7 @@ const I18N = {
     "model.badge_reasoning": "reasoning",
     "model.badge_vision": "vision",
     "model.budget_tokens": "Budget tokens (nếu bật)",
+    "model.cap_audio": "Âm thanh",
     "model.cap_executor": "Executor",
     "model.cap_hidden": "Ẩn (chỉ routing)",
     "model.cap_hidden_title": "Giữ bật cho routing/fallback nhưng không hiện trong danh sách chọn model hoặc discovery của Antigravity",
@@ -3032,6 +3067,15 @@ const I18N = {
     "routing.fallback_enabled": "Tự động chuyển dự phòng khi gặp 429 / 5xx",
     "routing.fallback_order_prefix": "Thứ tự dự phòng (mỗi dòng một",
     "routing.fallback_order_suffix": ")",
+    "routing.fallback_pools_add": "+ Thêm pool",
+    "routing.fallback_pools_desc": "Giữ failover trong từng nhóm thay vì nhảy sang danh sách fallback toàn cục.",
+    "routing.fallback_pools_duplicate_name": "Tên fallback pool không được trùng. “{name}” đang được dùng nhiều lần.",
+    "routing.fallback_pools_empty": "Chưa có fallback pool nào. Nhấn + Thêm pool để tạo.",
+    "routing.fallback_pools_isolated": "Cô lập",
+    "routing.fallback_pools_label": "Fallback pool (cô lập theo nhóm)",
+    "routing.fallback_pools_models_placeholder": "Mỗi dòng một provider/model",
+    "routing.fallback_pools_name_placeholder": "Tên pool (vd: gemini-38-flash)",
+    "routing.fallback_pools_remove": "Xóa",
     "routing.feed_account_title": "Tài khoản ChatGPT",
     "routing.feed_all": "Tất cả",
     "routing.feed_cached": "Trúng cache",
@@ -3492,6 +3536,7 @@ const I18N = {
     "model.badge_reasoning": "推理",
     "model.badge_vision": "视觉",
     "model.budget_tokens": "预算 token 数（启用时）",
+    "model.cap_audio": "音频",
     "model.cap_executor": "Executor",
     "model.cap_hidden": "隐藏（仅路由）",
     "model.cap_hidden_title": "保持启用以用于路由/回退，但不在 Antigravity 选择器或模型发现中显示",
@@ -3658,6 +3703,15 @@ const I18N = {
     "routing.fallback_enabled": "遇到 429 / 5xx 时自动回退",
     "routing.fallback_order_prefix": "回退顺序（每行一个",
     "routing.fallback_order_suffix": "）",
+    "routing.fallback_pools_add": "+ 添加池",
+    "routing.fallback_pools_desc": "将故障转移限制在各自命名的池内，而不跳转到全局回退顺序。",
+    "routing.fallback_pools_duplicate_name": "回退池名称不能重复。“{name}”被使用了多次。",
+    "routing.fallback_pools_empty": "尚未配置回退池。点击“+ 添加池”创建一个。",
+    "routing.fallback_pools_isolated": "隔离",
+    "routing.fallback_pools_label": "回退池（按池隔离）",
+    "routing.fallback_pools_models_placeholder": "每行一个 provider/model",
+    "routing.fallback_pools_name_placeholder": "池名称（如 gemini-38-flash）",
+    "routing.fallback_pools_remove": "移除",
     "routing.feed_account_title": "ChatGPT 账号",
     "routing.feed_all": "全部",
     "routing.feed_cached": "已缓存",
@@ -4353,7 +4407,7 @@ async function loadAll(preserveDraft = false) {
 /* ---------- Update Notification ---------- */
 const UPDATE_DISMISS_KEY = 'agy-byom-sidecar-dismissed-update';
 const UPDATE_CMD_UNIX = 'curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash';
-const UPDATE_CMD_WIN = 'irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex';
+const UPDATE_CMD_WIN = 'npx.cmd -y agy-byom@latest install';
 
 function updateInfo() {
   const info = state.overview && state.overview.update;
@@ -5850,6 +5904,7 @@ function renderProviders() {
                     '<option value="anthropic-messages" ' + (p.api === 'anthropic-messages' ? 'selected' : '') + '>anthropic-messages (/v1/messages)</option>' +
                     '<option value="openai-compatible" ' + (p.api === 'openai-compatible' ? 'selected' : '') + '>openai-compatible (/v1/chat/completions)</option>' +
                     '<option value="openai-responses" ' + (p.api === 'openai-responses' ? 'selected' : '') + '>openai-responses (/v1/responses)</option>' +
+                    '<option value="gemini-native" ' + (p.api === 'gemini-native' ? 'selected' : '') + '>gemini-native (/v1beta/models/...:generateContent)</option>' +
                     '<option value="kiro" ' + (p.api === 'kiro' ? 'selected' : '') + '>kiro (CodeWhisperer subscription)</option>' +
                   '</select>' +
                 '</div>' +
@@ -5918,7 +5973,8 @@ function renderModelRow(p, m, mi) {
   const key = p.id + '::' + m.id;
   const advOpen = !!state.openModel[key];
   const test = state.modelTest[key];
-  const mode = m.thinking?.mode || (m.reasoning ? 'anthropic-adaptive' : 'off');
+  const defaultThinkingMode = geminiThinkingMode(p.api, m.id);
+  const mode = m.thinking?.mode || (m.reasoning ? defaultThinkingMode : 'off');
   const pills =
     '<span class="badge b-gray">' + fmt(m.contextWindow || 0) + '</span>' +
     (m.hidden ? '<span class="badge b-gray">' + esc(t('model.badge_hidden')) + '</span>' : '') +
@@ -5951,6 +6007,7 @@ function renderModelRow(p, m, mi) {
           '<div class="field"><label>' + esc(t('model.thinking_mode')) + '</label>' +
             '<select class="m-think-mode">' +
               '<option value="anthropic-adaptive" ' + (mode === 'anthropic-adaptive' ? 'selected' : '') + '>anthropic-adaptive</option>' +
+              '<option value="gemini-level" ' + (mode === 'gemini-level' ? 'selected' : '') + '>gemini-level</option>' +
               '<option value="enabled" ' + (mode === 'enabled' ? 'selected' : '') + '>' + esc(t('model.thinking_enabled')) + '</option>' +
               '<option value="off" ' + (mode === 'off' ? 'selected' : '') + '>off</option>' +
             '</select>' +
@@ -5973,6 +6030,7 @@ function renderModelRow(p, m, mi) {
         '<div class="pills">' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-text" ' + ((m.inputs || ['text']).includes('text') ? 'checked' : '') + ' /> ' + esc(t('model.cap_text')) + '</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-img" ' + ((m.inputs || []).includes('image') ? 'checked' : '') + ' /> ' + esc(t('model.cap_image')) + '</label>' +
+          '<label class="pill-chk"><input type="checkbox" class="m-in-aud" ' + ((m.inputs || []).includes('audio') ? 'checked' : '') + ' /> ' + esc(t('model.cap_audio')) + '</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-vid" ' + ((m.inputs || []).includes('video') ? 'checked' : '') + ' /> ' + esc(t('model.cap_video')) + '</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-tools" ' + (m.supportsTools !== false ? 'checked' : '') + ' /> ' + esc(t('model.cap_tools')) + '</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-preserve-reasoning" ' + (m.preserveReasoning ? 'checked' : '') + ' /> ' + esc(t('model.cap_preserve_reasoning')) + '</label>' +
@@ -6055,6 +6113,7 @@ function bindProviderEvents() {
               if (state.openModel[oldKey]) { state.openModel[nextKey] = true; delete state.openModel[oldKey]; }
               if (state.modelTest[oldKey]) { state.modelTest[nextKey] = state.modelTest[oldKey]; delete state.modelTest[oldKey]; }
             }
+            holdPoolId(p);
             p.id = newId;
             card.dataset.pid = newId;
           }
@@ -6089,6 +6148,7 @@ function bindProviderEvents() {
       const newId = box.querySelector('.m-id').value.trim();
       if (newId && newId !== m.id) {
         if (state.openModel[oldKey]) { state.openModel[p.id + '::' + newId] = true; delete state.openModel[oldKey]; }
+        holdPoolId(m);
         m.id = newId;
       }
       m.alias = box.querySelector('.m-alias').value.trim();
@@ -6106,6 +6166,7 @@ function bindProviderEvents() {
       const ins = [];
       if (box.querySelector('.m-in-text').checked) ins.push('text');
       if (box.querySelector('.m-in-img').checked) ins.push('image');
+      if (box.querySelector('.m-in-aud')?.checked) ins.push('audio');
       if (box.querySelector('.m-in-vid').checked) ins.push('video');
       m.inputs = ins.length ? ins : ['text'];
       m.supportsTools = box.querySelector('.m-tools').checked;
@@ -6152,8 +6213,12 @@ function bindProviderEvents() {
       });
     }
 
+    trackRename(card.querySelector('.p-id'), getP, () => state.config?.providers || [], renameProviderInPools);
+
     card.querySelectorAll('.model-item').forEach((item) => {
       const mi = Number(item.dataset.mi);
+      trackRename(item.querySelector('.m-id'), () => getP()?.models?.[mi], () => getP()?.models || [],
+        (model, newId) => renameModelInPools(getP(), model, newId));
       item.querySelector('.m-en').addEventListener('change', (e) => {
         const p = getP();
         if (p && p.models[mi]) {
@@ -6208,11 +6273,13 @@ function bindProviderEvents() {
         const targetPid = p.id;
         const targetMid = m.id;
         if (!(await confirmAction(t('model.confirm_remove', { id: targetMid, provider: p.name || targetPid }), t('common.remove'), t('model.remove_title')))) return;
-        const curP = (state.config?.providers || []).find((x) => x.id === targetPid);
-        const curMi = curP ? (curP.models || []).findIndex((x) => x.id === targetMid) : -1;
+        const all = state.config?.providers || [];
+        const curP = all.includes(p) ? p : all.find((x) => x.id === targetPid);
+        const curMi = !curP ? -1 : curP.models.includes(m) ? curP.models.indexOf(m) : curP.models.findIndex((x) => x.id === targetMid);
         if (!curP || curMi < 0) return;
         delete state.openModel[targetPid + '::' + targetMid];
         delete state.modelTest[targetPid + '::' + targetMid];
+        removeFromPools(curP, curP.models[curMi]);
         curP.models.splice(curMi, 1);
         markDirty(true);
         renderProviders();
@@ -6244,11 +6311,13 @@ function bindProviderEvents() {
       if (!p) return;
       const targetPid = p.id;
       if (!(await confirmAction(t('provider.confirm_delete', { name: p.name || targetPid, count: (p.models || []).length }), t('common.delete'), t('provider.confirm_delete_title')))) return;
-      const curPi = (state.config?.providers || []).findIndex((x) => x.id === targetPid);
+      const all = state.config?.providers || [];
+      const curPi = all.includes(p) ? all.indexOf(p) : all.findIndex((x) => x.id === targetPid);
       if (curPi < 0) return;
       delete state.openSettings[targetPid];
       delete state.openProvAdvanced[targetPid];
       delete state.discovered[targetPid];
+      removeFromPools(all[curPi]);
       state.config.providers.splice(curPi, 1);
       markDirty(true);
       renderProviders();
@@ -6262,11 +6331,12 @@ function bindProviderEvents() {
       if (!id) { toast(t('model.enter_id_first'), 'err'); return; }
       p.models = p.models || [];
       if (p.models.some((m) => m.id === id)) { toast(t('model.already_exists', { id }), 'err'); return; }
-      const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro';
+      const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || (p.api === 'gemini-native' && geminiModelThinks(id));
+      const defaultThinkingMode = geminiThinkingMode(p.api, id);
       p.models.push({
         id, alias: uniqueAlias(id), name: id, enabled: true,
         inputs: ['text'], reasoning: isReasoning,
-        thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
+        thinking: { mode: isReasoning ? defaultThinkingMode : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
         contextWindow: 128000, maxTokens: 16384, defaultMaxOut: 8192, supportsTools: true,
       });
       quickInput.value = '';
@@ -6286,14 +6356,15 @@ function bindProviderEvents() {
         p.models = p.models || [];
         if (p.models.some((m) => m.id === dm.id)) return false;
         const isGeminiModel = (p.baseUrl || '').toLowerCase().includes('generativelanguage.googleapis.com') && String(dm.id || '').toLowerCase().includes('gemini');
-        const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || isGeminiModel;
+        const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || (p.api === 'gemini-native' ? geminiModelThinks(dm.id) : isGeminiModel);
         const modelReasoning = dm.reasoning !== undefined ? dm.reasoning !== false : isReasoning;
+        const defaultThinkingMode = geminiThinkingMode(p.api, dm.id);
         const efforts = (dm.reasoningEfforts && dm.reasoningEfforts.length) ? dm.reasoningEfforts : ['low', 'medium', 'high'];
         p.models.push({
           id: dm.id, alias: uniqueAlias(dm.id), name: dm.name || dm.id, enabled: true,
           inputs: (dm.inputs && dm.inputs.length) ? dm.inputs : ['text'],
           reasoning: modelReasoning,
-          thinking: { mode: modelReasoning ? 'anthropic-adaptive' : 'off', efforts, defaultLevel: dm.defaultEffort || 'high' },
+          thinking: { mode: modelReasoning ? defaultThinkingMode : 'off', efforts, defaultLevel: dm.defaultEffort || 'high' },
           contextWindow: dm.contextWindow || (isGeminiModel ? 1000000 : 128000), maxTokens: dm.maxTokens || (isGeminiModel ? 65536 : 16384), defaultMaxOut: Math.min(dm.maxTokens || (isGeminiModel ? 16384 : 8192), 16384), supportsTools: dm.supportsTools !== false,
           ...(dm.pricing ? { pricing: { ...dm.pricing } } : {}),
         });
@@ -6481,6 +6552,170 @@ function updateSubagentGridEnabled() {
   grid.querySelectorAll('select').forEach((select) => { select.disabled = !enabled; });
 }
 
+function fallbackPoolCardHTML(name, modelsText, isolated) {
+  return (
+    '<div class="rt-pool-card">' +
+      '<div class="rt-pool-head">' +
+        '<input type="text" class="rt-pool-name" value="' + esc(name || '') + '" placeholder="' + esc(t('routing.fallback_pools_name_placeholder')) + '" />' +
+        '<span class="rt-pool-iso"><span>' + esc(t('routing.fallback_pools_isolated')) + '</span><label class="switch"><input type="checkbox" class="rt-pool-isolated"' + (isolated !== false ? ' checked' : '') + ' aria-label="' + esc(t('routing.fallback_pools_isolated')) + '" /><span class="switch-track" aria-hidden="true"></span></label></span>' +
+        '<button type="button" class="ghost-btn sm danger rt-pool-remove">' + esc(t('routing.fallback_pools_remove')) + '</button>' +
+      '</div>' +
+      '<textarea class="rt-pool-models" rows="3" placeholder="' + esc(t('routing.fallback_pools_models_placeholder')) + '">' + esc(modelsText || '') + '</textarea>' +
+    '</div>'
+  );
+}
+
+function renderFallbackPoolCards(cards) {
+  const host = $('#rt-fallback-pools-list');
+  if (!host) return;
+  if (!cards || cards.length === 0) {
+    host.innerHTML = '<div class="mut rt-pools-empty">' + esc(t('routing.fallback_pools_empty')) + '</div>';
+    return;
+  }
+  host.innerHTML = cards.map((c) => fallbackPoolCardHTML(c.name, c.modelsText, c.isolated)).join('');
+}
+
+function renderFallbackPools(pools) {
+  const entries = pools && typeof pools === 'object' && !Array.isArray(pools)
+    ? Object.keys(pools).sort().map((name) => {
+        const p = pools[name] || {};
+        return {
+          name,
+          modelsText: Array.isArray(p.models) ? p.models.join('\n') : '',
+          isolated: p.isolated !== false,
+        };
+      })
+    : [];
+  renderFallbackPoolCards(entries);
+}
+
+// Pool entries are full provider/model refs, so they follow renames and removals
+// made on the Models tab. map returns the new ref, or '' to drop it.
+function mapPoolRefs(map) {
+  const apply = (refs) => refs.map((ref) => map(ref.trim())).filter(Boolean);
+  const pools = state.config?.routing?.fallbackPools;
+  for (const [name, pool] of Object.entries(pools || {})) {
+    const before = pool.models || [];
+    pool.models = apply(before);
+    if (before.length && !pool.models.length) delete pools[name];
+  }
+  const host = $('#rt-fallback-pools-list');
+  for (const card of host ? Array.from(host.querySelectorAll('.rt-pool-card')) : []) {
+    const box = card.querySelector('.rt-pool-models');
+    const before = box.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const after = apply(before);
+    if (after.join('\n') === before.join('\n')) continue;
+    box.value = after.join('\n');
+    if (!after.length) card.remove();
+  }
+}
+
+function splitRef(ref) {
+  const i = ref.indexOf('/');
+  return [ref.slice(0, i).toLowerCase(), ref.slice(i + 1)];
+}
+
+// Pools name entries by their last committed ID: the live one can be half-typed
+// or collide with another entry's.
+const committedIds = new WeakMap();
+const poolId = (entry) => committedIds.get(entry) ?? entry.id;
+function holdPoolId(entry) {
+  if (!committedIds.has(entry)) committedIds.set(entry, entry.id);
+}
+
+// Pools follow a rename only once it is committed: following every keystroke
+// would capture another entry whose ID matches a half-typed one.
+function trackRename(input, getEntry, siblings, follow) {
+  input?.addEventListener('change', () => {
+    const entry = getEntry();
+    const newId = input.value.trim();
+    if (!entry || !newId || newId === poolId(entry)) return;
+    if (siblings().some((x) => x !== entry && (x.id === newId || poolId(x) === newId))) return;
+    follow(entry, newId);
+    committedIds.set(entry, newId);
+  });
+}
+
+// Models a ref can mean: the router matches refs ignoring case.
+function modelsForRef(ref) {
+  const want = ref.toLowerCase();
+  return (state.config?.providers || [])
+    .flatMap((p) => (p.models || []).map((m) => ({ p, m })))
+    .filter(({ p, m }) => (poolId(p) + '/' + poolId(m)).toLowerCase() === want);
+}
+
+// A ref no model lists, spelled exactly like another provider, is that provider's.
+function refSpellsOtherProvider(ref, provider) {
+  const prefix = ref.slice(0, ref.indexOf('/'));
+  return (state.config?.providers || []).some((p) => p !== provider && poolId(p) === prefix);
+}
+
+// The router takes the first enabled match, and only that entry's rename moves ref.
+function renameProviderInPools(provider, newId) {
+  const old = poolId(provider).toLowerCase();
+  mapPoolRefs((ref) => {
+    const [prefix, model] = splitRef(ref);
+    if (prefix !== old) return ref;
+    const matches = modelsForRef(ref);
+    const winner = matches.find(({ p, m }) => p.enabled && m.enabled) || matches[0];
+    const follows = winner ? winner.p === provider : !refSpellsOtherProvider(ref, provider);
+    return follows ? newId + '/' + model : ref;
+  });
+}
+
+function renameModelInPools(provider, model, newId) {
+  const old = (poolId(provider) + '/' + poolId(model)).toLowerCase();
+  mapPoolRefs((ref) => {
+    if (ref.toLowerCase() !== old) return ref;
+    const matches = modelsForRef(ref);
+    const winner = matches.find(({ p, m }) => p.enabled && m.enabled) || matches[0];
+    return winner?.m === model ? poolId(provider) + '/' + newId : ref;
+  });
+}
+
+// Removal keeps a ref that another model can still serve.
+function removeFromPools(provider, model) {
+  const pid = poolId(provider).toLowerCase();
+  mapPoolRefs((ref) => {
+    const hit = model ? ref.toLowerCase() === pid + '/' + poolId(model).toLowerCase() : splitRef(ref)[0] === pid;
+    if (!hit) return ref;
+    const others = modelsForRef(ref).filter(({ p, m }) => (model ? m !== model : p !== provider));
+    return others.length || (!model && refSpellsOtherProvider(ref, provider)) ? ref : '';
+  });
+}
+
+function collectFallbackPoolCardsFromDOM() {
+  const host = $('#rt-fallback-pools-list');
+  if (!host) return [];
+  return Array.from(host.querySelectorAll('.rt-pool-card')).map((card) => ({
+    name: card.querySelector('.rt-pool-name')?.value || '',
+    modelsText: card.querySelector('.rt-pool-models')?.value || '',
+    isolated: card.querySelector('.rt-pool-isolated')?.checked !== false,
+  }));
+}
+
+// Pools serialize into an object keyed by trimmed name, so a repeated name would
+// silently drop a card before the gateway could reject it.
+function findDuplicateFallbackPoolName() {
+  const seen = new Set();
+  for (const card of collectFallbackPoolCardsFromDOM()) {
+    const name = card.name.trim();
+    if (name && seen.has(name)) return name;
+    seen.add(name);
+  }
+  return '';
+}
+
+function appendEmptyFallbackPoolCard() {
+  const host = $('#rt-fallback-pools-list');
+  if (!host) return;
+  host.querySelector('.rt-pools-empty')?.remove();
+  host.insertAdjacentHTML('beforeend', fallbackPoolCardHTML('', '', true));
+  const cards = host.querySelectorAll('.rt-pool-card');
+  cards[cards.length - 1]?.querySelector('.rt-pool-name')?.focus();
+  markDirty(true);
+}
+
 function renderRoutingForm() {
   if (!state.config) return;
   const rt = state.config.routing || {};
@@ -6500,6 +6735,7 @@ function renderRoutingForm() {
   $('#rt-mm-route').checked = !!rt.multimodalAutoRoute;
   $('#rt-fallback-enabled').checked = !!rt.fallbackEnabled;
   $('#rt-fallback-order').value = (rt.fallbackOrder || []).join('\n');
+  renderFallbackPools(rt.fallbackPools || {});
   $('#rt-prompt-cache').checked = !!rt.promptCacheControl;
 
   $('#gd-rpm').value = gd.maxRequestsPerMinute ?? 120;
@@ -6684,7 +6920,7 @@ function captureRoutingFormValues() {
       values[el.id] = el.type === 'checkbox' ? { checked: el.checked } : { value: el.value };
     });
   });
-  return { values, activeId };
+  return { values, activeId, fallbackPoolsDraft: collectFallbackPoolCardsFromDOM() };
 }
 
 function rerenderRoutingFormPreservingDrafts() {
@@ -6694,6 +6930,7 @@ function rerenderRoutingFormPreservingDrafts() {
   }
   const snapshot = captureRoutingFormValues();
   renderRoutingForm();
+  if (Array.isArray(snapshot.fallbackPoolsDraft)) renderFallbackPoolCards(snapshot.fallbackPoolsDraft);
   for (const [id, saved] of Object.entries(snapshot.values)) {
     const el = document.getElementById(id);
     if (!el) continue;
@@ -6734,6 +6971,17 @@ function collectRoutingAndSync() {
   rt.multimodalModel = $('#rt-mm-model').value;
   rt.fallbackEnabled = $('#rt-fallback-enabled').checked;
   rt.fallbackOrder = $('#rt-fallback-order').value.split('\n').map((s) => s.trim()).filter(Boolean);
+  if ($('#rt-fallback-pools-list')) {
+    const nextPools = {};
+    for (const card of collectFallbackPoolCardsFromDOM()) {
+      const poolName = card.name.trim();
+      const models = card.modelsText.split('\n').map((s) => s.trim()).filter(Boolean);
+      if (!poolName && models.length === 0) continue;
+      nextPools[poolName] = { models, isolated: !!card.isolated };
+    }
+    if (Object.keys(nextPools).length > 0) rt.fallbackPools = nextPools;
+    else delete rt.fallbackPools;
+  }
   rt.promptCacheControl = $('#rt-prompt-cache').checked;
   rt.subagentRoutingEnabled = $('#rt-subagent-enabled').checked;
   const rawRoutes = rt.subagentRoutes && typeof rt.subagentRoutes === 'object' && !Array.isArray(rt.subagentRoutes) ? rt.subagentRoutes : {};
@@ -6990,6 +7238,13 @@ async function saveConfig() {
     markDirty(true, false);
     setTab('more', 'routing');
     bad.select?.focus?.();
+    return false;
+  }
+  const dupPool = findDuplicateFallbackPoolName();
+  if (dupPool) {
+    toast(t('routing.fallback_pools_duplicate_name', { name: dupPool }), 'err');
+    markDirty(true, false);
+    setTab('more', 'routing');
     return false;
   }
   collectRoutingAndSync();
@@ -7348,6 +7603,19 @@ async function fetchModelsForProvider(pi, btn) {
   }
 }
 
+// For models added without a listing; mirrors config.GeminiModelThinks.
+function geminiModelThinks(id) {
+  const name = String(id || '').toLowerCase().split('/').pop();
+  return !/-tts|transcribe|embedding/.test(name) &&
+    !/^(gemini-1\.|gemini-2\.0|gemini-2\.5-flash-image|gemma-[123]|lyria-3|antigravity-)/.test(name);
+}
+
+// Gemini 2.5 takes thinkingBudget, newer Gemini models thinkingLevel.
+function geminiThinkingMode(api, id) {
+  if (api !== 'gemini-native') return 'anthropic-adaptive';
+  return String(id || '').toLowerCase().includes('gemini-2.5') ? 'enabled' : 'gemini-level';
+}
+
 function addProviderPreset(kind) {
   if (!state.config) { toast(t('provider.offline_add'), 'err'); return; }
   const n = state.config.providers.length + 1;
@@ -7383,10 +7651,10 @@ function addProviderPreset(kind) {
   let id = p.id;
   let suffix = 2;
   while (usedIds.has(id.toLowerCase())) id = p.id + '-' + suffix++;
-  const fallbackReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || !!p.reasoning;
+  const fallbackReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'gemini-native' || p.api === 'kiro' || !!p.reasoning;
   const defaults = p.defaultModels || (p.model ? [{ id: p.model, name: p.model, inputs: ['text'], reasoning: fallbackReasoning, contextWindow: p.contextWindow || 200000, maxTokens: p.maxTokens || 32768, defaultMaxOut: 16384, supportsTools: true }] : []);
   const aliases = new Set();
-  const models = defaults.map((m) => ({
+    const models = defaults.map((m) => ({
     ...m,
     alias: uniqueAlias(m.alias || m.id, '', aliases),
     name: m.name || m.id,
@@ -7395,7 +7663,7 @@ function addProviderPreset(kind) {
     reasoning: !!m.reasoning,
     thinking: {
       ...m.thinking,
-      mode: m.thinking?.mode || (m.reasoning ? 'anthropic-adaptive' : 'off'),
+      mode: m.thinking?.mode || (m.reasoning ? geminiThinkingMode(p.api, m.id) : 'off'),
       efforts: m.thinking?.efforts?.length ? [...m.thinking.efforts] : ['low', 'medium', 'high'],
       defaultLevel: m.thinking?.defaultLevel || 'high',
     },
@@ -7786,6 +8054,16 @@ function init() {
   $('#btn-import-config').onclick = importConfigFromTransfer;
   $('#transfer-card').addEventListener('change', (e) => e.stopPropagation());
   $('#transfer-card').addEventListener('input', (e) => e.stopPropagation());
+  $('#btn-add-fallback-pool')?.addEventListener('click', appendEmptyFallbackPoolCard);
+  $('#rt-fallback-pools-list')?.addEventListener('click', (e) => {
+    const rm = e.target.closest?.('.rt-pool-remove');
+    if (!rm) return;
+    rm.closest('.rt-pool-card')?.remove();
+    if ($('#rt-fallback-pools-list') && !$('#rt-fallback-pools-list').querySelector('.rt-pool-card')) {
+      renderFallbackPoolCards([]);
+    }
+    markDirty(true);
+  });
   ['#sub-routing', '#sub-integration', '#panel-advanced'].forEach((s) => {
     $(s).addEventListener('change', () => markDirty(true));
     $(s).addEventListener('input', () => markDirty(true));

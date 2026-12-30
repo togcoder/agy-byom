@@ -32,6 +32,7 @@ jobs:
           files: |
             dist/agy-byom-linux-amd64
             dist/agy-byom-linux-arm64
+            dist/agy-byom-android-arm64
             dist/agy-byom-darwin-amd64
             dist/agy-byom-darwin-arm64
             dist/agy-byom-windows-amd64.exe

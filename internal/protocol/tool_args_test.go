@@ -296,3 +296,32 @@ func TestNormalizeOutgoingToolCallJSONRoundTrip(t *testing.T) {
 		t.Fatalf("normalized args do not round-trip as an object: %s", b)
 	}
 }
+
+func TestNormalizeJSONSchemaPreservesNestedFreeFormObject(t *testing.T) {
+	// Root object with no properties still synthesizes an empty properties map.
+	rootEmpty := normalizeJSONSchema(map[string]any{"type": "OBJECT"})
+	if props, ok := rootEmpty["properties"].(map[string]any); !ok || len(props) != 0 {
+		t.Fatalf("expected root empty object to get properties:{}, got %#v", rootEmpty)
+	}
+
+	// Nested object with no properties (e.g. call_mcp_tool.Arguments) must stay
+	// open-ended so OpenAI/Codex backends do not strip keys to {}.
+	in := map[string]any{
+		"type": "OBJECT",
+		"properties": map[string]any{
+			"ServerName": map[string]any{"type": "STRING"},
+			"ToolName":   map[string]any{"type": "STRING"},
+			"Arguments":  map[string]any{"type": "OBJECT", "description": "Arguments to pass to the tool."},
+		},
+		"required": []any{"ServerName", "ToolName", "Arguments"},
+	}
+	got := normalizeJSONSchema(in)
+	props := got["properties"].(map[string]any)
+	argSchema := props["Arguments"].(map[string]any)
+	if argSchema["type"] != "object" {
+		t.Fatalf("expected lowercase type object, got %#v", argSchema["type"])
+	}
+	if _, hasProps := argSchema["properties"]; hasProps {
+		t.Fatalf("nested free-form object must not get synthesized empty properties, got %#v", argSchema)
+	}
+}

@@ -20,6 +20,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"agy-byom/internal/termux"
 )
 
 const (
@@ -152,7 +154,7 @@ func StageRelease(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		return res, nil
 	}
 
-	asset, sumsAsset, err := selectReleaseAssets(rel.Assets, runtime.GOOS, runtime.GOARCH)
+	asset, sumsAsset, err := selectReleaseAssets(rel.Assets, assetOS(), runtime.GOARCH)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -174,6 +176,15 @@ func StageRelease(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	}
 	res.StagedPath = stagedPath
 	return res, nil
+}
+
+// assetOS is the OS part of the release asset to download. A linux build running
+// in Termux moves to the android one.
+func assetOS() string {
+	if termux.Active() {
+		return "android"
+	}
+	return runtime.GOOS
 }
 
 func resolveStageAPIURL(apiBaseURL, repo string) (string, error) {

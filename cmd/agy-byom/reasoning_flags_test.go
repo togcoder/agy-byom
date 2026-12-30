@@ -102,3 +102,52 @@ func TestAddProviderReasoningFlagValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestAddProviderGeminiNativeDefaults(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if _, _, err := runCLI(t, func() error {
+		return cmdAddProvider([]string{
+			"--config", cfgPath, "--json",
+			"--id", "gn", "--name", "Gemini Native",
+			"--api", "gemini-native",
+			"--base-url", "https://generativelanguage.googleapis.com/v1beta",
+			"--api-key", "test-key",
+			"--model", "gemini-helium-high",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := loadSavedConfig(t, cfgPath).Providers[0]
+	if p.AuthType != "apiKey" {
+		t.Fatalf("AuthType = %q, want apiKey", p.AuthType)
+	}
+	m := p.Models[0]
+	if !m.Reasoning {
+		t.Fatal("Reasoning should default true for gemini-native")
+	}
+	if m.Thinking.Mode != "gemini-level" {
+		t.Fatalf("Thinking.Mode = %q, want gemini-level", m.Thinking.Mode)
+	}
+
+	// Explicit --thinking-mode gemini-level is accepted.
+	cfgPath2 := filepath.Join(t.TempDir(), "config.json")
+	if _, _, err := runCLI(t, func() error {
+		return cmdAddProvider([]string{
+			"--config", cfgPath2, "--json",
+			"--id", "gn2", "--name", "Gemini Native 2",
+			"--api", "gemini-native",
+			"--base-url", "https://generativelanguage.googleapis.com/v1beta",
+			"--auth", "bearer", "--api-key", "test-key",
+			"--model", "gemini-helium-high",
+			"--efforts", "minimal,low,medium,high,xhigh",
+			"--default-effort", "xhigh",
+			"--thinking-mode", "gemini-level",
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m2 := loadSavedConfig(t, cfgPath2).Providers[0].Models[0]
+	if m2.Thinking.Mode != "gemini-level" || m2.Thinking.DefaultLevel != "xhigh" {
+		t.Fatalf("unexpected Thinking config: %+v", m2.Thinking)
+	}
+}

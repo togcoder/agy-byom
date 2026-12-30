@@ -50,6 +50,26 @@ agy-byom 只列出 ChatGPT 为你的账号报告的模型。运行 `agy-byom cha
 
 在 [#52](https://github.com/minhdevtry/agy-byom/issues/52) 中跟踪。fork 出来的对话会把请求直接发给 Google，完全不经过网关，所以 agy-byom 根本看不到这些请求；这看起来是 `agy` 自身的 fork 逻辑。临时解决办法：在 fork 出来的对话中重新选择 BYOM 模型。
 
+## 已登录 ChatGPT，如何另外添加使用 API 密钥的网关？
+
+请使用新的服务商 ID。复用已有 ID 会更新原来的配置。把网关签发的密钥放入环境变量 `TEAM_GATEWAY_KEY`，将示例中的网址和模型 ID 换成实际值。保留原有的 ChatGPT 登录配置，不要把 OAuth 令牌或其他服务商的请求头复制到新配置中。
+
+```bash
+agy-byom add-provider --id team-gateway --base-url https://gateway.example/team/v1 \
+  --api openai-compatible --auth bearer --api-key-env TEAM_GATEWAY_KEY \
+  --model example-model
+```
+
+根据网关支持的协议选择对应的参数。使用上面的基础网址时，在 BYOM Studio 中点击 **Test** 会向下表中的路径发送 POST 请求。
+
+| `--api` | `--auth` | 请求路径 |
+| --- | --- | --- |
+| `openai-compatible` | `bearer` | `/team/v1/chat/completions` |
+| `openai-responses` | `bearer` | `/team/v1/responses` |
+| `anthropic-messages` | `apiKey` | `/team/v1/messages` |
+
+遇到 404 时先检查基础路径和协议。遇到 401 时检查网关密钥和认证方式。`--api-key-env` 可以避免密钥出现在命令行中，CLI 仍会将密钥[保存在本机](../PRIVACY.md)。
+
 ## 请求失败
 
 ### HTTP 400，提到 tool call、tool ID 或 thought signature
@@ -64,11 +84,39 @@ key 错误、已过期，或者没有该模型的访问权限。`agy-byom doctor
 
 默认情况下，网关只在网络错误、`5xx`、`408`、`429` 和上下文溢出时触发 fallback。可以用 `agy-byom settings --fallback-on-statuses 402,403` 添加更多状态码（接受具体状态码、`4xx`、`5xx` 或 `any`；请求级的 400 类错误仍按上文所述受次数限制）。
 
+### 让故障转移限制在一组密钥或模型内（回退池）
+
+默认情况下，所有模型共用 `routing.fallbackOrder`，之后是其余已启用的模型。要把某一组单独隔开，请在 `config.json` 的 `routing.fallbackPools` 中添加，或在 **BYOM Studio → More → Routing → Fallback pools** 中设置：
+
+```json
+"fallbackPools": {
+  "carbon": { "models": ["paid-1/gemini-4-carbon", "paid-2/gemini-4-carbon"] }
+}
+```
+
+- 仅当 `routing.fallbackEnabled` 开启时才会回退。
+- 每一项都写成 `provider/model-id`。单独的模型 ID 和别名会被忽略，`agy-byom doctor` 会报告它们。
+- 一个模型只能属于一个池。
+- 除非设置 `"isolated": false`，否则池是隔离的：当请求的主模型在池内时，只尝试池内成员。设为 `false` 时，先尝试池内成员，再按全局顺序继续。
+- 隔离只作用于回退。路由规则（tier、subagent、多模态改道）仍然决定主模型，再由主模型决定使用哪个池。
+
 ### 我在公司代理后面
 
 设置 `agy-byom settings --proxy-url http://proxy.example.net:8080`。回环地址始终直连，会遵循 `NO_PROXY`，未设置 URL 时则使用 `HTTP_PROXY`/`HTTPS_PROXY`。详情：[出站代理（可选）](../README.zh-CN.md#出站代理可选)。
 
 ## 安装、更新与卸载
+
+### 添加 `gemini-native` 服务商后退回旧版本
+
+1.5.13 及更早版本不认识 `gemini-native` 方言，会拒绝整个配置，导致所有服务商都无法加载。降级前请先备份，再编辑 `config.json`（Linux 在 `~/.config/agy-byom/`，macOS 在 `~/Library/Application Support/agy-byom/`，Windows 在 `%AppData%\agy-byom\`）。对每个 `gemini-native` 服务商，要么删除它，要么（Google AI Studio）改为：
+
+```json
+"api": "openai-compatible",
+"auth": "bearer",
+"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai"
+```
+
+如果已经降级，做同样的修改后重新启动网关即可。
 
 ### `agy-byom: command not found`
 
@@ -76,7 +124,7 @@ key 错误、已过期，或者没有该模型的访问权限。`agy-byom doctor
 
 ### Windows 安装程序在读取 `SHA256SUMS` 时失败
 
-已在 v1.5.3 修复（[#34](https://github.com/minhdevtry/agy-byom/issues/34)）。重新运行 [README](../README.zh-CN.md#安装与更新) 中的 PowerShell 单行命令，获取最新的安装程序。
+已在 v1.5.3 修复（[#34](https://github.com/minhdevtry/agy-byom/issues/34)）。重新运行 [README](../README.zh-CN.md#安装与更新) 中的 `npx.cmd -y agy-byom@latest install` 或 `get.cmd` 备选命令获取最新安装程序（`.ps1` 安装程序已替换为 `get.cmd` / `install.cmd`）。
 
 ### `agy-byom check-update` 报 403 或 "update check failed"
 

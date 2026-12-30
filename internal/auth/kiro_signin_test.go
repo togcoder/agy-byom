@@ -1,9 +1,11 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,7 +75,14 @@ func setupKiroSignIn(t *testing.T) kiroSignInEnv {
 	kiroOIDC = func(string) string { return srv.URL }
 	kiroManagementURL = func(string) string { return srv.URL + "/" }
 	m := NewKiroSignIn()
-	return kiroSignInEnv{mgr: m, challenge: &challenge, browser: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	// The callback comes back to "localhost", whose lookup depends on this
+	// machine's hosts file and resolver and can take seconds under load. Dial
+	// loopback directly; the Host header the callback checks stays "localhost".
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.Replace(addr, "localhost:", "127.0.0.1:", 1))
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	return kiroSignInEnv{mgr: m, challenge: &challenge, browser: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (e kiroSignInEnv) start(t *testing.T) (*url.URL, KiroSignInStatus) {

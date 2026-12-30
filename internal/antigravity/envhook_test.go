@@ -301,7 +301,7 @@ func TestInstallDesktopHookIPv6AndFishSyntax(t *testing.T) {
 // line endings and an ASCII REM line; an LF file with a UTF-8 em dash makes
 // cmd.exe misparse the REM line.
 func TestWindowsLaunchScriptCRLFAndASCII(t *testing.T) {
-	script := windowsLaunchScript("http://127.0.0.1:24180", `C:\Users\test\AppData\Roaming\agy-byom\certs\ca-bundle.pem`)
+	script := windowsLaunchScript("http://127.0.0.1:24180")
 	if strings.Contains(script, "—") {
 		t.Fatalf("launch script contains a non-ASCII dash:\n%q", script)
 	}
@@ -314,15 +314,8 @@ func TestWindowsLaunchScriptCRLFAndASCII(t *testing.T) {
 	if !strings.Contains(script, `set "GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:24180"`) {
 		t.Fatalf("launch script missing base URL:\n%q", script)
 	}
-	if !strings.Contains(script, `if "%SSL_CERT_FILE%"=="" set "SSL_CERT_FILE=C:\Users\test\AppData\Roaming\agy-byom\certs\ca-bundle.pem"`) {
-		t.Fatalf("launch script missing SSL_CERT_FILE:\n%q", script)
-	}
 	if !strings.HasSuffix(script, ")\r\n") {
 		t.Fatalf("launch script should end with CRLF:\n%q", script)
-	}
-	noBundle := windowsLaunchScript("http://127.0.0.1:24180", "")
-	if strings.Contains(noBundle, "SSL_CERT_FILE") {
-		t.Fatalf("launch script should omit SSL_CERT_FILE when bundlePath is empty:\n%q", noBundle)
 	}
 	// Antigravity IDE 2.10 installs to Programs\Antigravity IDE; the Desktop
 	// App keeps priority when both are installed.
@@ -330,6 +323,23 @@ func TestWindowsLaunchScriptCRLFAndASCII(t *testing.T) {
 	ide := strings.Index(script, `Programs\Antigravity IDE\Antigravity IDE.exe`)
 	if app < 0 || ide < 0 || ide < app {
 		t.Fatalf("launch script should look for the Desktop App, then the IDE:\n%q", script)
+	}
+}
+
+func TestWindowsLaunchScriptWithBundle(t *testing.T) {
+	bundle := `C:\Users\me\.config\agy-byom\certs\ca-bundle.pem`
+	script := windowsLaunchScriptWithBundle("http://127.0.0.1:24180", bundle)
+	if strings.Contains(strings.ReplaceAll(script, "\r\n", ""), "\n") {
+		t.Fatalf("launch script has a bare LF line ending:\n%q", script)
+	}
+	for i := 0; i < len(script); i++ {
+		if script[i] > 127 {
+			t.Fatalf("launch script contains non-ASCII byte 0x%02x at %d", script[i], i)
+		}
+	}
+	wantLine := `if "%SSL_CERT_FILE%"=="" set "SSL_CERT_FILE=` + bundle + `"`
+	if !strings.Contains(script, wantLine) {
+		t.Fatalf("launch script missing guarded SSL_CERT_FILE line %q:\n%s", wantLine, script)
 	}
 }
 

@@ -311,19 +311,59 @@ func TestUpdateCheckerRefreshFailureFailsOpen(t *testing.T) {
 	}
 }
 
+// joinContext reports when Refresh starts waiting on an in-flight check, which is
+// the only point where a follower asks its context for Done.
+type joinContext struct {
+	context.Context
+	joined chan<- struct{}
+}
+
+func (c joinContext) Done() <-chan struct{} {
+	select {
+	case c.joined <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
 func TestUpdateCheckerConcurrentRefreshIssuesOneRequest(t *testing.T) {
-	srv, calls := releaseServer(t, `{"tag_name":"v9.9.9"}`, 0)
+	// Only overlapping calls collapse, so the response is held until every
+	// follower is waiting on the in-flight check.
+	var calls atomic.Int32
+	requested, release := make(chan struct{}, 4), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		requested <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte(`{"tag_name":"v9.9.9"}`))
+	}))
+	t.Cleanup(srv.Close)
 	checker := NewUpdateCheckerWithConfig("1.4.1", srv.URL, srv.Client(), time.Hour)
 
 	var wg sync.WaitGroup
 	results := make([]UpdateInfo, 4)
-	for i := range results {
+	refresh := func(idx int, ctx context.Context) {
 		wg.Add(1)
-		go func(idx int) {
+		go func() {
 			defer wg.Done()
-			results[idx] = checker.Refresh(context.Background())
-		}(i)
+			results[idx] = checker.Refresh(ctx)
+		}()
 	}
+	refresh(0, context.Background())
+	<-requested
+	joined := make(chan struct{}, 3)
+	for i := 1; i < len(results); i++ {
+		refresh(i, joinContext{context.Background(), joined})
+	}
+	for i := 1; i < len(results); i++ {
+		select {
+		case <-joined:
+		case <-requested:
+			close(release)
+			t.Fatal("a follower issued its own request instead of joining the in-flight one")
+		}
+	}
+	close(release)
 	wg.Wait()
 
 	if calls.Load() != 1 {

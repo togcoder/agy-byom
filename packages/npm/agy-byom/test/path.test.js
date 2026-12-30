@@ -74,19 +74,88 @@ test('opt-out and failures are reported, not thrown', () => {
   assert.match(r.detail, /read-only/);
 });
 
-test('windows: asks PowerShell to update the user PATH with the directory passed as a variable', () => {
-  let seen;
-  const spawn = (cmd, args, opts) => {
-    seen = { cmd, args, opts };
-    return { status: 0, stdout: 'added\n' };
-  };
+test('windows: updates user PATH via reg.exe and never invokes PowerShell', () => {
   const dir = 'C:\\Users\\A\\AppData\\Local\\agy-byom\\bin';
-  const r = ensureOnPath({ platform: 'win32', vars: { PATH: 'C:\\Windows' }, binDir: dir, spawn });
-  assert.equal(r.status, 'added');
-  assert.equal(seen.cmd, 'powershell');
-  const childVars = seen.opts['env'];
-  assert.equal(childVars.AGY_BYOM_NEWDIR, dir);
-  assert.ok(!seen.args.join(' ').includes(dir), 'the path is never spliced into the script text');
-  assert.equal(ensureOnPath({ platform: 'win32', vars: { PATH: 'C:\\Windows' }, binDir: dir, spawn: () => ({ status: 0, stdout: 'already' }) }).status, 'already');
-  assert.equal(ensureOnPath({ platform: 'win32', vars: { PATH: '' }, binDir: dir, spawn: () => ({ status: 1, stderr: 'denied' }) }).status, 'failed');
+
+  const runReg = (queryResult, addResult = { status: 0, stdout: '' }) => {
+    const calls = [];
+    const spawn = (cmd, args) => {
+      calls.push({ cmd, args });
+      if (args[0] === 'query') return queryResult;
+      if (args[0] === 'add') return addResult;
+      throw new Error(`unexpected command: ${cmd}`);
+    };
+    const res = ensureOnPath({ platform: 'win32', vars: { PATH: 'C:\\Windows' }, binDir: dir, spawn });
+    for (const c of calls) {
+      assert.doesNotMatch(c.cmd, /powershell|pwsh/i, 'win32 must never invoke PowerShell');
+      assert.equal(c.cmd, 'reg.exe');
+    }
+    return { res, calls };
+  };
+
+  // Preserves REG_EXPAND_SZ and strips trailing semicolons before appending.
+  {
+    const { res, calls } = runReg({
+      status: 0,
+      stdout: '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;;\r\n',
+    });
+    assert.equal(res.status, 'added');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].args, [
+      'add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ',
+      '/d', `%USERPROFILE%\\bin;${dir}`, '/f',
+    ]);
+  }
+
+  // Preserves REG_SZ and handles empty existing Path (no leading semicolon).
+  {
+    const { res, calls } = runReg({
+      status: 0,
+      stdout: 'HKEY_CURRENT_USER\\Environment\r\n    Path    REG_SZ    \r\n',
+    });
+    assert.equal(res.status, 'added');
+    assert.deepEqual(calls[1].args, [
+      'add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_SZ', '/d', dir, '/f',
+    ]);
+  }
+
+  // Missing Path value defaults to REG_EXPAND_SZ with just binDir.
+  {
+    const { res, calls } = runReg({
+      status: 1,
+      stderr: 'ERROR: The system was unable to find the specified registry key or value.',
+    });
+    assert.equal(res.status, 'added');
+    assert.deepEqual(calls[1].args, [
+      'add', 'HKCU\\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', dir, '/f',
+    ]);
+  }
+
+  // Already present in registry Path: does not call reg.exe add.
+  {
+    const { res, calls } = runReg({
+      status: 0,
+      stdout: `HKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    C:\\Tools;${dir.toUpperCase()}\\\r\n`,
+    });
+    assert.equal(res.status, 'already');
+    assert.equal(calls.length, 1);
+  }
+
+  // Query error (e.g., denied) fails cleanly without calling add.
+  {
+    const { res, calls } = runReg({ status: 1, stderr: 'ERROR: Access is denied.' });
+    assert.equal(res.status, 'failed');
+    assert.match(res.detail, /denied/i);
+    assert.equal(calls.length, 1);
+  }
+
+  // Add error fails cleanly.
+  {
+    const { res } = runReg(
+      { status: 0, stdout: 'HKEY_CURRENT_USER\\Environment\r\n    Path    REG_SZ    C:\\Tools\r\n' },
+      { status: 1, stderr: 'denied' },
+    );
+    assert.equal(res.status, 'failed');
+    assert.match(res.detail, /denied/i);
+  }
 });

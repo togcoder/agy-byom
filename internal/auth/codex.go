@@ -233,7 +233,7 @@ func ParseChatGPTModels(raw []byte) ([]ChatGPTModelInfo, error) {
 		}
 		for _, mod := range m.InputModalities {
 			mod = strings.ToLower(strings.TrimSpace(mod))
-			if mod == "text" || mod == "image" {
+			if mod == "text" || mod == "image" || mod == "audio" || mod == "video" {
 				info.Inputs = append(info.Inputs, mod)
 			}
 		}

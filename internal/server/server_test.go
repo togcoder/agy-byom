@@ -977,6 +977,18 @@ func TestHandleGeminiProxyRejectsOversizedBodyWith413(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		t.Fatalf("expected 413 for oversized request, got %d: %s", resp.StatusCode, raw)
 	}
+	var body struct {
+		Error struct {
+			Code   int    `json:"code"`
+			Status string `json:"status"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if body.Error.Code != http.StatusRequestEntityTooLarge || body.Error.Status != "INVALID_ARGUMENT" {
+		t.Fatalf("unexpected 413 error body: %+v", body.Error)
+	}
 }
 
 func TestSubagentPassthroughDoesNotInterceptGoogleRequests(t *testing.T) {

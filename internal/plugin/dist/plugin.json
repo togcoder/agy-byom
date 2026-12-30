@@ -1,6 +1,6 @@
 {
   "name": "agy-byom",
-  "version": "1.5.13",
+  "version": "1.6.0",
   "description": "Self-contained BYOM Studio sidecar inside Antigravity (Anthropic Messages, OpenAI Chat Completions & Responses API, local runtimes, ChatGPT Subscription OAuth, Orchestrator & Executor routing, guardrails, and live telemetry) plus read-only MCP observability tools.",
   "logo": "assets/logo.png",
   "mcpConfig": "./mcp_config.json"

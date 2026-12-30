@@ -504,3 +504,14 @@ func TestWaitClosedFallbackPreservesConfirmedClosedOnFindError(t *testing.T) {
 		t.Fatalf("still = %+v, want [pid 20]", still)
 	}
 }
+
+func TestWindowsCommandLineArgs(t *testing.T) {
+	if got := windowsCommandLineArgs(`"C:\Program Files\Antigravity\Antigravity.exe"`); got != nil {
+		t.Fatalf("expected nil args, got %#v", got)
+	}
+	got := windowsCommandLineArgs(`"C:\Program Files\Antigravity\Antigravity.exe" --user-data-dir="C:\a b\data" --type=renderer`)
+	want := []string{"--user-data-dir=C:\\a b\\data", "--type=renderer"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}

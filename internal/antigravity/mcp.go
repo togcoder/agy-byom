@@ -96,7 +96,7 @@ func RunMCPServer(gatewayBaseURL string) error {
 						"description": "List configured models with optional filters and pagination.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 							"provider":   map[string]any{"type": "string"},
-							"capability": map[string]any{"type": "string", "enum": []string{"image", "video", "tools", "reasoning"}},
+							"capability": map[string]any{"type": "string", "enum": []string{"image", "audio", "video", "tools", "reasoning"}},
 							"query":      map[string]any{"type": "string"},
 							"offset":     map[string]any{"type": "integer", "minimum": 0},
 							"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
@@ -195,7 +195,7 @@ func formatMCPModels(raw any, args map[string]any) (string, bool) {
 	provider, _ := args["provider"].(string)
 	capability, _ := args["capability"].(string)
 	query, _ := args["query"].(string)
-	if capability != "" && capability != "image" && capability != "video" && capability != "tools" && capability != "reasoning" {
+	if capability != "" && capability != "image" && capability != "audio" && capability != "video" && capability != "tools" && capability != "reasoning" {
 		return "invalid capability", true
 	}
 	offset, limit := 0, 20
@@ -231,7 +231,7 @@ func formatMCPModels(raw any, args map[string]any) (string, bool) {
 		if capability == "tools" && model["supportsTools"] != true || capability == "reasoning" && model["reasoning"] != true {
 			continue
 		}
-		if capability == "image" || capability == "video" {
+		if capability == "image" || capability == "audio" || capability == "video" {
 			found := false
 			inputs, _ := model["inputs"].([]any)
 			for _, input := range inputs {

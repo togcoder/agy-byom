@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,7 @@ var allowedAPITypes = map[string]bool{
 	"anthropic-messages": true,
 	"openai-compatible":  true,
 	"openai-responses":   true,
+	"gemini-native":      true,
 	"kiro":               true, // Kiro subscription (CodeWhisperer) via kiro-cli/IDE sign-in or ksk_ key
 }
 
@@ -66,6 +68,7 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 		if !allowedAPITypes[p.API] {
 			return fmt.Errorf("provider %q: unsupported api type %q", p.ID, p.API)
 		}
+		NormalizeGeminiNative(p)
 		if p.AuthType == "siwc" {
 			p.AuthType = "chatgpt-oauth"
 		}
@@ -166,6 +169,7 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 			if m.DefaultMaxOut > m.MaxTokens {
 				m.DefaultMaxOut = m.MaxTokens
 			}
+			m.Thinking.Mode = strings.ToLower(strings.TrimSpace(m.Thinking.Mode))
 		}
 	}
 
@@ -179,6 +183,14 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 		return err
 	}
 	cfg.Routing.FallbackOnStatuses = normalizedStatuses
+
+	if len(cfg.Routing.FallbackPools) > 0 {
+		normalizedPools, err := normalizeFallbackPools(cfg.Routing.FallbackPools)
+		if err != nil {
+			return err
+		}
+		cfg.Routing.FallbackPools = normalizedPools
+	}
 
 	knownSubagentModes := map[string]bool{
 		"research": true, "browser": true, "self": true, "swarm": true,
@@ -504,4 +516,78 @@ func normalizeFallbackOnStatuses(in []string) ([]string, error) {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// normalizeFallbackPools trims, dedupes and validates routing.fallbackPools,
+// rejecting empty pool names/lists, invalid model references, and models
+// assigned to more than one pool.
+func normalizeFallbackPools(in map[string]FallbackPoolConfig) (map[string]FallbackPoolConfig, error) {
+	names := make([]string, 0, len(in))
+	for name := range in {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make(map[string]FallbackPoolConfig, len(in))
+	modelOwner := make(map[string]string)
+	for _, rawName := range names {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			return nil, errors.New("routing.fallbackPools name is required")
+		}
+		if _, dupName := out[name]; dupName {
+			return nil, fmt.Errorf("duplicate routing.fallbackPools name %q", name)
+		}
+		pool := in[rawName]
+		models := make([]string, 0, len(pool.Models))
+		seenInPool := make(map[string]bool, len(pool.Models))
+		for i, rawRef := range pool.Models {
+			ref := strings.TrimSpace(rawRef)
+			if ref == "" || !strings.Contains(ref, "/") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") {
+				return nil, fmt.Errorf("routing.fallbackPools[%q].models[%d] must be a non-empty provider/model reference", name, i)
+			}
+			key := strings.ToLower(ref)
+			if prevPool, exists := modelOwner[key]; exists && prevPool != name {
+				return nil, fmt.Errorf("routing.fallbackPools: model %q belongs to both %q and %q", ref, prevPool, name)
+			}
+			if !seenInPool[key] {
+				seenInPool[key] = true
+				modelOwner[key] = name
+				models = append(models, ref)
+			}
+		}
+		if len(models) == 0 {
+			return nil, fmt.Errorf("routing.fallbackPools[%q].models must contain at least one model", name)
+		}
+		var isolated *bool
+		if pool.Isolated != nil {
+			isolated = boolPtr(*pool.Isolated)
+		}
+		out[name] = FallbackPoolConfig{
+			Models:   models,
+			Isolated: isolated,
+		}
+	}
+	return out, nil
+}
+
+// NormalizeGeminiNative repairs what is left over when the Google preset
+// (OpenAI-compatible URL, bearer auth) is switched to the native dialect. On
+// Google's host only OAuth access tokens go in the Authorization header; API
+// keys need x-goog-api-key.
+func NormalizeGeminiNative(p *ProviderConfig) {
+	if p.API != "gemini-native" {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(p.BaseURL))
+	if err != nil || !strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") {
+		return
+	}
+	if path, found := strings.CutSuffix(strings.TrimRight(u.Path, "/"), "/openai"); found {
+		u.Path = path
+		p.BaseURL = u.String()
+	}
+	if p.AuthType == "" || p.AuthType == "bearer" && !strings.HasPrefix(p.APIKey.Expose(), "ya29.") {
+		p.AuthType = "apiKey"
+	}
 }

@@ -16,8 +16,11 @@ If an update is available, re-run the installer (it updates in place):
 # macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
 
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
+# Windows (recommended; avoids PowerShell npx.ps1 ExecutionPolicy blocks)
+npx.cmd -y agy-byom@latest install
+
+# Windows (Command Prompt fallback, no Node.js)
+curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "%TEMP%\agy-byom-get.cmd" && "%TEMP%\agy-byom-get.cmd"
 ```
 
 ## 2. What to include

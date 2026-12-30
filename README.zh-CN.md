@@ -56,15 +56,27 @@ npx -y agy-byom@latest install
 curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
 ```
 
-**Windows**（未安装 Node.js 时的 PowerShell 备选 — `npx` 可避免拦截 `irm | iex` / `.ps1` 脚本，但在 Windows 发行版完成 Authenticode 签名之前，Windows 11 智能应用控制仍可能拦截未签名的 `agy-byom.exe`；详见 [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#windows)）：
+**Windows**（安装 Node.js 18+ 时推荐 — 使用 `npx.cmd` 可避免 PowerShell 因 `ExecutionPolicy` 拦截 `npx.ps1`，在 PowerShell 与命令提示符中均可运行；AI agent 请传入 `--no-restart`）：
 
 ```powershell
-irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
+npx.cmd -y agy-byom@latest install
+```
+
+未安装 Node.js 时的备选（零 `.ps1`；在 Windows 发行版完成 Authenticode 签名之前，Windows 11 智能应用控制仍可能拦截未签名的 `agy-byom.exe`；详见 [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#windows)）：
+
+```cmd
+curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "%TEMP%\agy-byom-get.cmd" && "%TEMP%\agy-byom-get.cmd"
+```
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "$env:TEMP\agy-byom-get.cmd"; if ($?) { & "$env:TEMP\agy-byom-get.cmd" }
 ```
 
 它会下载适合你系统的发行版，**校验其 SHA-256**，配置后台服务和 Antigravity 集成，并安装插件。**npm 安装器还会把 `agy-byom` 加入 PATH，并自动重新加载正在运行的 Antigravity**（加 `--no-restart` 可跳过重新加载）。再次运行即可更新，配置会保留。遇到问题？依次运行 `agy-byom verify`、`agy-byom fix`、`agy-byom report`。
 
 [Privacy policy](PRIVACY.md) · [Code signing policy](docs/CODE_SIGNING.md)
+
+目前的 Windows 发行版尚未签名；SignPath 正在审核我们的签名配置。启用签名后：Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ## 功能简介
 
@@ -114,7 +126,7 @@ irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 **前置条件**
 
 - Google Antigravity（App 2.x、IDE 2.9+ 或 `agy` CLI），且至少打开并用 Google 账号登录过一次。agy-byom 从不触碰该登录。
-- Linux、macOS 或 Windows，并具备 `curl`（Linux/macOS）、PowerShell（Windows）或 Node.js 18+（任意系统，用于 `npx` 安装器）。无需 Go 工具链。
+- Linux、macOS 或 Windows，并具备 `curl`（Linux/macOS）、`curl.exe`（Windows 内置）或 Node.js 18+（任意系统，用于 `npx` / `npx.cmd` 安装器）。无需 Go 工具链。
 - 一个模型来源：API key（OpenRouter、DeepSeek、Anthropic 等）、ChatGPT 订阅，或 Ollama 之类的本地运行时。
 - `127.0.0.1` 上的 `24180` 端口未被占用。
 
@@ -131,7 +143,7 @@ Read https://github.com/minhdevtry/agy-byom and install it on this machine, then
 
 **AI agent 请按顺序执行以下步骤。** 凡标有 *（询问）* 的步骤，先征求用户同意；绝不打印或记录 API key 或 token；不要自行关闭用户的 Antigravity。
 
-1. **检查前置条件。** Antigravity 已安装，并且至少打开并登录过一次 *（不确定时询问）*。具备 Node.js 18+（`node --version`）、`curl`（Linux/macOS）或 PowerShell（Windows）之一。`127.0.0.1` 上的 `24180` 端口空闲。
+1. **检查前置条件。** Antigravity 已安装，并且至少打开并登录过一次 *（不确定时询问）*。具备 Node.js 18+（`node --version`）、`curl`（Linux/macOS）或 `curl.exe`（Windows）之一。`127.0.0.1` 上的 `24180` 端口空闲。
 2. **安装**：使用[一条命令安装](#一条命令安装)中对应系统的命令。
 3. **检查。** `agy-byom doctor` 应显示网关正在运行且 `inSync=true`。如果出现 `agy-byom: command not found`，把 `~/.local/bin` 加入 `PATH`（Linux/macOS，[macOS 详情](docs/TROUBLESHOOTING_MACOS.md)），或用完整路径调用该二进制。
 4. **添加模型** *（询问来源：API key、ChatGPT 订阅、Kiro 还是本地运行时）*，使用下方第 2 步中的命令。key 放在环境变量里，通过 `--api-key-env` 传入，绝不直接输入到 shell 历史中。
@@ -180,8 +192,8 @@ agy-byom uninstall [--purge]   # 移除服务及其添加的所有设置；--pur
 
 | 服务 | Linux | macOS | Windows |
 |---|---|---|---|
-| 运行方式 | `systemd --user` 单元 `agy-byom.service` | LaunchAgent `io.agy.byom` | 启动项 `agy-byom.vbs` |
-| 状态 / 日志 | `systemctl --user status agy-byom.service`、`journalctl --user -u agy-byom.service -n 50 --no-pager` | `launchctl print gui/$(id -u)/io.agy.byom`，日志 `~/Library/Logs/agy-byom.log` | `agy-byom status` |
+| 运行方式 | `systemd --user` 单元 `agy-byom.service` | LaunchAgent `io.agy.byom` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（`agy-byom serve --supervise`） |
+| 状态 / 日志 | `systemctl --user status agy-byom.service`、`journalctl --user -u agy-byom.service -n 50 --no-pager` | `launchctl print gui/$(id -u)/io.agy.byom`，日志 `~/Library/Logs/agy-byom.log` | `agy-byom status`，日志 `%APPDATA%\agy-byom\logs\gateway.log` |
 
 各系统的更多细节：[docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md)。
 
@@ -246,7 +258,7 @@ agy-byom detect-local --add --sync
 
 ## 功能亮点
 
-- **支持各种服务商协议：** Anthropic Messages、OpenAI Chat Completions 和 OpenAI Responses，支持 prompt-cache 断点和 thinking。
+- **支持各种服务商协议：** Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 和原生 Gemini（`gemini-native`），支持 prompt-cache 断点和 thinking。声明了 `audio` 输入的模型可接收内联音频：Chat Completions（WAV、MP3）、原生 Gemini（WAV、MP3、M4A、AAC、FLAC、Ogg、WebM 等）以及 ChatGPT 登录（另支持 MP4/M4A）。
 - **多账号 ChatGPT 池**（Free、Plus、Pro）：轮换、自动 429 冷却、每个账号的实时配额条。
 - **Kiro 订阅：** 浏览器登录或复用已有会话，实时显示额度用量。
 - **Orchestrator + Executor + `/swarm`：** 把你的模型与原生模型混用；服务端 replay cache 可避免跨模型的 `INVALID_THOUGHT_SIGNATURE` 错误。
@@ -319,8 +331,8 @@ agy-byom detect-local --add --sync
 - **安装器做了什么：** 下载发行版二进制，用 `SHA256SUMS.txt` 校验其 SHA-256（不匹配则中止，除非设置 `AGY_BYOM_SKIP_CHECKSUM=1`），注册用户服务（Linux 上为 `systemd --user`，macOS 上为 `LaunchAgent`，Windows 上为启动项），安装 BYOM Studio 插件，并同步 App、IDE 和 CLI。它从不修补 Antigravity 文件。
 - **npm 安装器：** 无依赖、无安装脚本；校验和通过之前不会在安装目录之外写入任何内容；`--binary-only` 会在下载并校验后停止。详情：[packages/npm/agy-byom](packages/npm/agy-byom/README.md)。
 - **macOS：** 把 `~/.local/bin` 加入 `PATH`（只需一次）：`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`。服务、hook 或 TLS 问题：[docs/TROUBLESHOOTING_MACOS.md](docs/TROUBLESHOOTING_MACOS.md)。
-- **Windows：** `get.ps1` 会先停止正在运行的 `agy-byom` 进程，并把被锁定的二进制暂存为 `agy-byom.exe.old`，然后再替换。
-- **Windows 正常启动：** Windows 上 Antigravity 没有登录 shell 可读，所以安装器会把 `CLOUD_CODE_URL`、`GOOGLE_GEMINI_BASE_URL`、`AICODE_ENDPOINT_URL`（未设置密钥时还有 `GEMINI_API_KEY=agy-byom-local`）写入用户环境变量。从开始菜单、任务栏或新终端启动的 App、IDE 和 `agy` 都会走网关；原生模型照常直达 Google。你自己设置的值会保留。与 Linux/macOS 的钩子一样，这些变量只在网关运行时存在：网关启动时写入、停止时移除，所以网关未运行时打开 Antigravity，效果与未安装 agy-byom 相同。`agy-byom uninstall` 会移除这些变量；在 `agy-byom sync-antigravity` 前设置 `AGY_BYOM_NO_USER_ENV=1` 可关闭此功能。
+- **Windows：** `get.cmd` 替代了旧版 `.ps1` 安装器（源码构建使用 `install.cmd`），通过 Named Win32 Event 优雅停止正在运行的 `agy-byom serve` 进程，并把被锁定的二进制暂存为 `agy-byom.exe.old` 后再替换。旧版 `Startup\agy-byom.vbs` 会在 `install` 和 `uninstall` 时自动清理。
+- **Windows 正常启动：** Windows 上 Antigravity 没有登录 shell 可读，所以安装器会把 `CLOUD_CODE_URL`、`GOOGLE_GEMINI_BASE_URL`、`AICODE_ENDPOINT_URL`、`SSL_CERT_FILE`（指向通过原生 `crypt32.dll` 导出的 Windows Root CA 证书包 `ca-bundle.pem`）以及 `GEMINI_API_KEY=agy-byom-local`（未设置密钥时）写入用户环境变量。从开始菜单、任务栏或新终端启动的 App、IDE 和 `agy` 都会走网关；原生模型照常直达 Google。你自己设置的值会保留。与 Linux/macOS 的钩子一样，这些变量只在网关运行时存在：网关启动时写入、停止时移除，所以网关未运行时打开 Antigravity，效果与未安装 agy-byom 相同。`agy-byom uninstall` 会移除这些变量；在 `agy-byom sync-antigravity` 前设置 `AGY_BYOM_NO_USER_ENV=1` 可关闭此功能。
 
 **自更新**（经 SHA-256 校验；替换二进制、刷新插件、重新同步 Antigravity、重启服务）：
 
@@ -469,6 +481,12 @@ make cross              # 交叉编译发行版二进制 + SHA256SUMS.txt，输�
 - [G0-0000](https://github.com/G0-0000) — `add-provider` reasoning/effort flags ([PR #43](https://github.com/minhdevtry/agy-byom/pull/43)), label-keyed `customModels` for agy 1.5.30+ ([PR #49](https://github.com/minhdevtry/agy-byom/pull/49)) and extended OpenAI thinking efforts ([PR #44](https://github.com/minhdevtry/agy-byom/pull/44))
 - [merterenturkucu](https://github.com/merterenturkucu) — brand and provider icons in the model picker ([PR #81](https://github.com/minhdevtry/agy-byom/pull/81)); ChatGPT OAuth Fast mode ([PR #92](https://github.com/minhdevtry/agy-byom/pull/92))
 - [tutamdev](https://github.com/tutamdev) — Windows first-model fix and testing ([PR #93](https://github.com/minhdevtry/agy-byom/pull/93))
+- [enderzcx](https://github.com/enderzcx) — 超大 Cloud Code 请求体的流式转发 ([PR #104](https://github.com/minhdevtry/agy-byom/pull/104))
+- [niyyistorm](https://github.com/niyyistorm) — “Off”思考级别 ([PR #107](https://github.com/minhdevtry/agy-byom/pull/107))
+- [SUGirlBae](https://github.com/SUGirlBae) — 原生 Gemini 方言 ([PR #118](https://github.com/minhdevtry/agy-byom/pull/118))
+- [aabbfa](https://github.com/aabbfa) — API key 网关测试 ([PR #103](https://github.com/minhdevtry/agy-byom/pull/103))
+- [kang49](https://github.com/kang49) — Windows CA 证书包确认 ([PR #111](https://github.com/minhdevtry/agy-byom/pull/111))
+- [null000000000](https://github.com/null000000000) — Windows CA 证书包诊断 ([PR #98](https://github.com/minhdevtry/agy-byom/pull/98))
 - [JIUSHIQINGSHAN](https://github.com/JIUSHIQINGSHAN) — `HTTP_PROXY` upstream transport proposal and regression test ([PR #38](https://github.com/minhdevtry/agy-byom/pull/38))
 - [khoalx18](https://github.com/khoalx18) — OpenCode Go `MissingSessionID` diagnosis ([Issue #31](https://github.com/minhdevtry/agy-byom/issues/31))
 - [NVUAcademy](https://github.com/NVUAcademy) — Windows PowerShell 5.1 installer diagnosis ([Issue #34](https://github.com/minhdevtry/agy-byom/issues/34))

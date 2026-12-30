@@ -3,11 +3,14 @@ const path = require('node:path');
 
 // Release asset for this machine; names match .github/workflows/release.yml.
 function assetName(platform, arch) {
-  const os = { linux: 'linux', darwin: 'darwin', win32: 'windows' }[platform];
+  const os = { linux: 'linux', android: 'android', darwin: 'darwin', win32: 'windows' }[platform];
   const cpu = { x64: 'amd64', arm64: 'arm64' }[arch];
   if (!os || !cpu) throw new Error(`Unsupported platform: ${platform}/${arch}`);
   if (os === 'windows' && cpu !== 'amd64') {
     throw new Error('No Windows arm64 build is published yet; build from source (see the repository README).');
+  }
+  if (os === 'android' && cpu !== 'arm64') {
+    throw new Error('Only an arm64 build is published for Android; build from source in Termux (pkg install golang).');
   }
   return `agy-byom-${os}-${cpu}${os === 'windows' ? '.exe' : ''}`;
 }

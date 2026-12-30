@@ -503,6 +503,25 @@ func mergeTransferredRouting(dst *RoutingConfig, src RoutingConfig) {
 		dst.SubagentRoutingEnabled = boolPtr(*src.SubagentRoutingEnabled)
 	}
 	dst.FallbackOrder = appendUniqueStrings(dst.FallbackOrder, src.FallbackOrder)
+	if len(src.FallbackPools) > 0 {
+		if dst.FallbackPools == nil {
+			dst.FallbackPools = make(map[string]FallbackPoolConfig, len(src.FallbackPools))
+		}
+		for name, pool := range src.FallbackPools {
+			existingPool, exists := dst.FallbackPools[name]
+			mergedModels := appendUniqueStrings(existingPool.Models, pool.Models)
+			var isolated *bool
+			if pool.Isolated != nil {
+				isolated = boolPtr(*pool.Isolated)
+			} else if exists && existingPool.Isolated != nil {
+				isolated = boolPtr(*existingPool.Isolated)
+			}
+			dst.FallbackPools[name] = FallbackPoolConfig{
+				Models:   mergedModels,
+				Isolated: isolated,
+			}
+		}
+	}
 	dst.FallbackOnStatuses = appendUniqueStrings(dst.FallbackOnStatuses, src.FallbackOnStatuses)
 	dst.BackgroundGuard = dst.BackgroundGuard || src.BackgroundGuard
 	dst.MultimodalAutoRoute = dst.MultimodalAutoRoute || src.MultimodalAutoRoute
@@ -808,6 +827,18 @@ func cloneConfig(cfg Config) Config {
 		}
 	}
 	out.Routing.FallbackOrder = cloneStrings(cfg.Routing.FallbackOrder)
+	if cfg.Routing.FallbackPools != nil {
+		out.Routing.FallbackPools = make(map[string]FallbackPoolConfig, len(cfg.Routing.FallbackPools))
+		for name, pool := range cfg.Routing.FallbackPools {
+			cp := FallbackPoolConfig{
+				Models: cloneStrings(pool.Models),
+			}
+			if pool.Isolated != nil {
+				cp.Isolated = boolPtr(*pool.Isolated)
+			}
+			out.Routing.FallbackPools[name] = cp
+		}
+	}
 	out.Routing.FallbackOnStatuses = cloneStrings(cfg.Routing.FallbackOnStatuses)
 	out.Antigravity.ExtraOrchestrators = cloneStrings(cfg.Antigravity.ExtraOrchestrators)
 	out.Antigravity.SyncedModels = cloneStrings(cfg.Antigravity.SyncedModels)

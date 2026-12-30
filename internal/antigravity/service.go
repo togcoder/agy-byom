@@ -11,15 +11,123 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"testing"
+	"time"
 
 	"agy-byom/internal/config"
+	"agy-byom/internal/termux"
 )
 
 // launchAgentLabel is the LaunchAgent label used by agy-byom.
 const launchAgentLabel = "io.agy.byom"
 
+const (
+	// windowsRunKeyPath is the per-user Windows autostart registry key.
+	windowsRunKeyPath = `Software\Microsoft\Windows\CurrentVersion\Run`
+	// windowsRunValueName is the Run registry value name for agy-byom.
+	windowsRunValueName = "agy-byom"
+)
+
+// ShutdownEventName returns the per-process Named Win32 Event used to request
+// a graceful shutdown of an agy-byom serve or supervisor process on Windows.
+func ShutdownEventName(pid int) string {
+	return fmt.Sprintf(`Local\agy-byom-shutdown-%d`, pid)
+}
+
+// WindowsGatewayLogPath returns the log file used by `serve --supervise` when
+// running headless on Windows.
+func WindowsGatewayLogPath() string {
+	appData := strings.TrimSpace(os.Getenv("APPDATA"))
+	if appData == "" {
+		if cfgDir, err := os.UserConfigDir(); err == nil {
+			appData = cfgDir
+		}
+	}
+	if appData == "" {
+		return ""
+	}
+	return filepath.Join(appData, "agy-byom", "logs", "gateway.log")
+}
+
+func legacyWindowsStartupVBSPath() string {
+	appData := strings.TrimSpace(os.Getenv("APPDATA"))
+	if appData == "" {
+		return ""
+	}
+	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs")
+}
+
+func removeLegacyWindowsStartupVBS() {
+	vbsPath := legacyWindowsStartupVBSPath()
+	if vbsPath == "" {
+		return
+	}
+	_ = os.Remove(vbsPath)
+}
+
+func hasLegacyWindowsStartupVBS() bool {
+	vbsPath := legacyWindowsStartupVBSPath()
+	if vbsPath == "" {
+		return false
+	}
+	_, err := os.Stat(vbsPath)
+	return err == nil
+}
+
+// MigrateLegacyAutostart moves a Windows autostart made by v1.5.13 and earlier
+// (Startup\agy-byom.vbs) to the HKCU Run key, pointing at binaryPath. It starts
+// nothing; RestartService does that. Without the .vbs, or with a Run value
+// already present, it changes nothing.
+func MigrateLegacyAutostart(binaryPath string) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	return migrateLegacyWindowsStartup(binaryPath)
+}
+
+func migrateLegacyWindowsStartup(binaryPath string) error {
+	if !hasLegacyWindowsStartupVBS() {
+		return nil
+	}
+	current, err := readWindowsRunKey()
+	if err != nil || strings.TrimSpace(current) != "" {
+		return err
+	}
+	absBin, err := filepath.Abs(binaryPath)
+	if err != nil {
+		return err
+	}
+	cmdLine, _, err := buildWindowsRunCommand(absBin)
+	if err != nil {
+		return err
+	}
+	if err := writeWindowsRunKey(cmdLine); err != nil {
+		return fmt.Errorf("write HKCU\\%s\\%s: %w", windowsRunKeyPath, windowsRunValueName, err)
+	}
+	removeLegacyWindowsStartupVBS()
+	return nil
+}
+
+// Test seams for Windows autostart and process management.
+var (
+	writeWindowsRunKey        = writeWindowsRunKeyPlatform
+	readWindowsRunKey         = readWindowsRunKeyPlatform
+	deleteWindowsRunKey       = deleteWindowsRunKeyPlatform
+	stopWindowsServeProcesses = stopWindowsServeProcessesPlatform
+	startHiddenServiceCmd     = startHiddenServiceCmdPlatform
+)
+
+// serviceOS is the OS whose service manager applies. Termux has none, although
+// it may run a linux build.
+func serviceOS() string {
+	if termux.Active() {
+		return "termux"
+	}
+	return runtime.GOOS
+}
+
 // InstallService installs agy-byom as a user-level background daemon for the
-// current OS (Linux systemd --user, macOS LaunchAgent, Windows Startup script).
+// current OS (Linux systemd --user, macOS LaunchAgent, Windows HKCU Run key).
 func InstallService(binaryPath string) (string, error) {
 	if binaryPath == "" {
 		exe, err := os.Executable()
@@ -33,7 +141,9 @@ func InstallService(binaryPath string) (string, error) {
 		return "", err
 	}
 
-	switch runtime.GOOS {
+	switch serviceOS() {
+	case "termux":
+		return "No background service on Termux (it has no systemd): run `agy-byom serve` in its own session", nil
 	case "linux":
 		return installSystemdUser(absBin)
 	case "darwin":
@@ -50,17 +160,16 @@ func UninstallService() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch runtime.GOOS {
+	switch serviceOS() {
+	case "termux":
+		return "No background service on Termux: stop a running `agy-byom serve` yourself", nil
 	case "linux":
 		unitPath := filepath.Join(home, ".config", "systemd", "user", "agy-byom.service")
 		return uninstallSystemdUser(unitPath)
 	case "darwin":
 		return uninstallLaunchAgent(filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist"))
 	case "windows":
-		appData := os.Getenv("APPDATA")
-		vbsPath := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs")
-		_ = os.Remove(vbsPath)
-		return "Removed Windows Startup launcher: " + vbsPath + " (stop any running agy-byom.exe from Task Manager if needed)", nil
+		return uninstallWindowsStartup()
 	default:
 		return "", fmt.Errorf("unsupported OS %q", runtime.GOOS)
 	}
@@ -77,7 +186,7 @@ var startServiceCmd = func(name string, args ...string) error {
 // ServiceInstalled reports whether an agy-byom user-level background service
 // is configured for the current OS.
 func ServiceInstalled() bool {
-	return serviceInstalledForOS(runtime.GOOS)
+	return serviceInstalledForOS(serviceOS())
 }
 
 func serviceInstalledForOS(goos string) bool {
@@ -97,12 +206,11 @@ func serviceInstalledForOS(goos string) bool {
 		_, err = os.Stat(filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist"))
 		return err == nil
 	case "windows":
-		appData := strings.TrimSpace(os.Getenv("APPDATA"))
-		if appData == "" {
-			return false
+		val, err := readWindowsRunKey()
+		if err == nil && strings.TrimSpace(val) != "" {
+			return true
 		}
-		_, err := os.Stat(filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs"))
-		return err == nil
+		return hasLegacyWindowsStartupVBS()
 	default:
 		return false
 	}
@@ -111,7 +219,7 @@ func serviceInstalledForOS(goos string) bool {
 // RestartService restarts an installed agy-byom user-level background service
 // for the current OS. When no service is installed, it returns (false, nil).
 func RestartService() (bool, error) {
-	return restartServiceForOS(runtime.GOOS)
+	return restartServiceForOS(serviceOS())
 }
 
 func restartServiceForOS(goos string) (bool, error) {
@@ -189,26 +297,50 @@ func restartLaunchAgent() (bool, error) {
 	)
 }
 
-func restartWindowsStartup() (bool, error) {
-	appData := strings.TrimSpace(os.Getenv("APPDATA"))
-	if appData == "" {
-		return false, nil
+var waitForWindowsGateway = waitForWindowsGatewayReady
+
+func init() {
+	if testing.Testing() {
+		waitForWindowsGateway = func() {}
 	}
-	vbsPath := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs")
-	if _, err := os.Stat(vbsPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+}
+
+func waitForWindowsGatewayReady() {
+	cfg := config.DefaultConfig()
+	if store, err := config.NewStore(""); err == nil {
+		cfg = store.Get()
+	}
+	base := EndpointBase(cfg)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if gatewayAnswers(base) {
+			return
 		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func restartWindowsStartup() (bool, error) {
+	cmdLine, err := readWindowsRunKey()
+	if err != nil {
 		return false, err
 	}
-	// Best-effort stop the running gateway before relaunching it via the Startup
-	// launcher, so the new instance can bind port 24180. Only `serve` processes:
-	// Antigravity's hub keeps `agy-byom mcp` children alive, and killing those
-	// drops the agy-byom tools from the open IDE.
-	_, _ = runServiceCmd("powershell", "-NoProfile", "-NonInteractive", "-Command", windowsStopServeScript(os.Getpid()))
-	if err := startServiceCmd("wscript.exe", vbsPath); err != nil {
-		return false, fmt.Errorf("relaunch Windows Startup launcher %s: %w", vbsPath, err)
+	if strings.TrimSpace(cmdLine) == "" {
+		return false, nil
 	}
+	parts := splitWindowsCommandLine(cmdLine)
+	if len(parts) == 0 {
+		return false, fmt.Errorf("invalid Windows Run key command line: %q", cmdLine)
+	}
+	// Gracefully stop any running `serve` / `serve --supervise` gateway (never
+	// `agy-byom mcp`) so the new instance can bind the gateway port.
+	if err := stopWindowsServeProcesses(os.Getpid()); err != nil {
+		return false, fmt.Errorf("stop existing Windows gateway: %w", err)
+	}
+	if err := startHiddenServiceCmd(parts[0], parts[1:]...); err != nil {
+		return false, fmt.Errorf("relaunch Windows gateway (%s): %w", parts[0], err)
+	}
+	waitForWindowsGateway()
 	return true, nil
 }
 
@@ -473,12 +605,111 @@ func unitFileNote(unitPath string, unitPresent bool) string {
 	return "there is no unit file at " + unitPath
 }
 
-// windowsStopServeScript stops every agy-byom.exe whose command line runs the
-// serve subcommand, except the process with pid self.
-func windowsStopServeScript(self int) string {
-	return fmt.Sprintf(`Get-CimInstance Win32_Process -Filter "Name='agy-byom.exe'" | `+
-		`Where-Object { $_.ProcessId -ne %d -and $_.CommandLine -match '\sserve(\s|$)' } | `+
-		`ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`, self)
+// isWindowsServeCommandLine reports whether cmdLine invokes the `serve`
+// subcommand (including `serve --supervise`). Other subcommands such as
+// `agy-byom mcp` are never matched.
+func isWindowsServeCommandLine(cmdLine string) bool {
+	parts := splitWindowsCommandLine(cmdLine)
+	return len(parts) >= 2 && parts[1] == "serve"
+}
+
+// splitWindowsCommandLine splits a Windows command line into arguments,
+// respecting double-quoted tokens (including paths with spaces) without
+// treating backslashes as general escape characters except before quotes.
+func splitWindowsCommandLine(s string) []string {
+	var args []string
+	var cur strings.Builder
+	inQuote := false
+	inToken := false
+	n := len(s)
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c == '\\' {
+			backslashes := 0
+			for i < n && s[i] == '\\' {
+				backslashes++
+				i++
+			}
+			if i < n && s[i] == '"' {
+				for j := 0; j < backslashes/2; j++ {
+					cur.WriteByte('\\')
+				}
+				if backslashes%2 == 1 {
+					cur.WriteByte('"')
+				} else {
+					inQuote = !inQuote
+				}
+				inToken = true
+			} else {
+				for j := 0; j < backslashes; j++ {
+					cur.WriteByte('\\')
+				}
+				inToken = true
+				i--
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			inToken = true
+			continue
+		}
+		if !inQuote && (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteByte(c)
+		inToken = true
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args
+}
+
+// buildWindowsRunCommand constructs the HKCU\...\Run command line and exec
+// arguments for `agy-byom serve --supervise`, pinning --config when
+// AGY_BYOM_CONFIG_DIR is set.
+func buildWindowsRunCommand(absBin string) (cmdLine string, args []string, err error) {
+	if strings.ContainsAny(absBin, "\x00\r\n") {
+		return "", nil, fmt.Errorf("binary path %q contains invalid control characters", absBin)
+	}
+	args = []string{"serve", "--supervise"}
+	var b strings.Builder
+	b.WriteByte('"')
+	b.WriteString(strings.ReplaceAll(absBin, `"`, `\"`))
+	b.WriteString(`" serve --supervise`)
+
+	if envDir := strings.TrimSpace(os.Getenv("AGY_BYOM_CONFIG_DIR")); envDir != "" {
+		absDir, absErr := filepath.Abs(envDir)
+		if absErr != nil {
+			return "", nil, absErr
+		}
+		if strings.ContainsAny(absDir, "\x00\r\n") {
+			return "", nil, fmt.Errorf("configuration directory %q contains invalid control characters", absDir)
+		}
+		cfgPath := filepath.Join(absDir, "config.json")
+		args = append(args, "--config", cfgPath)
+		b.WriteString(` --config "`)
+		b.WriteString(strings.ReplaceAll(cfgPath, `"`, `\"`))
+		b.WriteByte('"')
+	}
+	return b.String(), args, nil
+}
+
+func uninstallWindowsStartup() (string, error) {
+	removeLegacyWindowsStartupVBS()
+	if err := deleteWindowsRunKey(); err != nil {
+		return "", fmt.Errorf("remove HKCU\\%s\\%s: %w", windowsRunKeyPath, windowsRunValueName, err)
+	}
+	if err := stopWindowsServeProcesses(os.Getpid()); err != nil {
+		return "", fmt.Errorf("removed HKCU\\%s\\%s, but failed to stop running gateway: %w", windowsRunKeyPath, windowsRunValueName, err)
+	}
+	return fmt.Sprintf("Removed Windows autostart entry HKCU\\%s\\%s and stopped gateway", windowsRunKeyPath, windowsRunValueName), nil
 }
 
 func formatServiceCmdOutput(out []byte) string {
@@ -628,29 +859,24 @@ func buildLaunchAgentPlist(absBin, logPath string) string {
 }
 
 func installWindowsStartup(absBin string) (string, error) {
-	appData := os.Getenv("APPDATA")
-	if strings.TrimSpace(appData) == "" {
-		return "", fmt.Errorf("APPDATA environment variable not set")
-	}
-	dir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	cmdLine, args, err := buildWindowsRunCommand(absBin)
+	if err != nil {
 		return "", err
 	}
-	vbsPath := filepath.Join(dir, "agy-byom.vbs")
-	content := buildWindowsStartupVBS(absBin)
-	if err := os.WriteFile(vbsPath, []byte(content), 0o644); err != nil {
-		return "", err
+	if err := writeWindowsRunKey(cmdLine); err != nil {
+		return "", fmt.Errorf("write HKCU\\%s\\%s: %w", windowsRunKeyPath, windowsRunValueName, err)
 	}
-	// Start background gateway immediately so Windows users don't need to log out/in first.
-	if err := exec.Command("wscript.exe", vbsPath).Start(); err != nil {
-		_ = exec.Command(absBin, "serve").Start()
+	removeLegacyWindowsStartupVBS()
+	// Stop any existing serve / serve --supervise process before launching the
+	// new supervised instance so the port is free.
+	if err := stopWindowsServeProcesses(os.Getpid()); err != nil {
+		return "", fmt.Errorf("registered autostart at HKCU\\%s\\%s, but failed to stop existing gateway: %w", windowsRunKeyPath, windowsRunValueName, err)
 	}
-	return fmt.Sprintf("Installed and started Windows Startup launcher at %s", vbsPath), nil
-}
-
-func buildWindowsStartupVBS(absBin string) string {
-	escaped := strings.ReplaceAll(absBin, `"`, `""`)
-	return fmt.Sprintf("Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.Run \"\"\"%s\"\" serve\", 0, False\r\n", escaped)
+	if err := startHiddenServiceCmd(absBin, args...); err != nil {
+		return "", fmt.Errorf("registered autostart at HKCU\\%s\\%s, but failed to start gateway: %w", windowsRunKeyPath, windowsRunValueName, err)
+	}
+	waitForWindowsGateway()
+	return fmt.Sprintf("Installed and started Windows autostart entry HKCU\\%s\\%s (command: %s)", windowsRunKeyPath, windowsRunValueName, cmdLine), nil
 }
 
 func quoteSystemdArg(s string) string {

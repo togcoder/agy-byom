@@ -8,7 +8,7 @@
 | Telemetry Store | `~/.config/agy-byom/data/metrics.json` | `~/Library/Application Support/agy-byom/data/metrics.json` | `%AppData%\agy-byom\data\metrics.json` |
 | Antigravity CLI Settings | `~/.gemini/antigravity-cli/settings.json` | `~/.gemini/antigravity-cli/settings.json` | `%USERPROFILE%\.gemini\antigravity-cli\settings.json` |
 | Antigravity Plugin | `~/.gemini/config/plugins/agy-byom` | `~/.gemini/config/plugins/agy-byom` | `%USERPROFILE%\.gemini\config\plugins\agy-byom` |
-| Background Service | `~/.config/systemd/user/agy-byom.service` | `~/Library/LaunchAgents/io.agy.byom.plist` | `%AppData%\Microsoft\Windows\Start Menu\Programs\Startup\agy-byom.vbs` |
+| Background Service | `~/.config/systemd/user/agy-byom.service` | `~/Library/LaunchAgents/io.agy.byom.plist` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`agy-byom` → `serve --supervise`) |
 | Desktop Hook / Launcher | `~/.config/agy-byom/env.sh` + Shell RC | `~/Library/Application Support/agy-byom/env.sh` + Shell RC | `%AppData%\agy-byom\launch-antigravity.cmd` |
 
 > Set `AGY_BYOM_CONFIG_DIR` to override the config & telemetry directory on any OS.
@@ -89,23 +89,30 @@
 
 ## Windows
 
-1. **Prepare binary:**
-   Build on Windows (`go build -trimpath -ldflags="-s -w" -o agy-byom.exe .\cmd\agy-byom`) or rename `dist/agy-byom-windows-amd64.exe` to `agy-byom.exe` in a directory on your User `PATH`.
+1. **Install or prepare binary:**
+   - **Recommended (Node.js 18+):** `npx.cmd -y agy-byom@latest install` (works in both PowerShell and Command Prompt; avoids PowerShell `ExecutionPolicy` blocks on `npx.ps1`; AI agents pass `--no-restart`).
+   - **Fallback without Node.js (zero `.ps1`):**
+     - Command Prompt: `curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "%TEMP%\agy-byom-get.cmd" && "%TEMP%\agy-byom-get.cmd"`
+     - PowerShell: `curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "$env:TEMP\agy-byom-get.cmd"; if ($?) { & "$env:TEMP\agy-byom-get.cmd" }`
+   - **Source build:** run `install.cmd` from a checkout (zero `.ps1`), or build directly (`go build -trimpath -ldflags="-s -w" -o agy-byom.exe .\cmd\agy-byom`) and place `agy-byom.exe` in a directory on your User `PATH`.
 2. **Install & start background gateway:**
    ```powershell
    agy-byom.exe install
    agy-byom.exe install-plugin
    agy-byom.exe doctor
    ```
-   - `install` writes `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\agy-byom.vbs` (runs hidden without a console window) and launches the gateway immediately.
+   - `install` registers `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`agy-byom` → `"<absBin>" serve --supervise`), launches the gateway hidden without a console window (`CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`), and automatically removes any legacy `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\agy-byom.vbs`.
+   - The built-in supervisor holds `serve-supervisor.lock`, restarts crashed children with exponential backoff (`500ms` to `5s`, reset after `30s` healthy), and writes headless logs to `%APPDATA%\agy-byom\logs\gateway.log`.
+   - Clean stops (`install`, `restart-service`, `uninstall`) signal a named Win32 event (`Local\agy-byom-shutdown-<pid>`) and wait up to 3s before falling back to `TerminateProcess`, so `HKCU\Environment` is released cleanly and `agy-byom mcp` processes are never killed.
 3. **Launch Antigravity normally:**
    - Windows has no login shell for Antigravity to read, so `sync-antigravity` writes `CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL` and, when no API key is set, `GEMINI_API_KEY=agy-byom-local` to the user environment (`HKCU\Environment`). The Desktop App, the Antigravity IDE (its `agy --hub` agent hub) and `agy` started from the Start menu, the taskbar or a new terminal then use the gateway. Native models pass through to Google.
-   - Values you set yourself (user or machine environment) are kept; `AGY_BYOM_USER_ENV` records what agy-byom wrote so a port change or `agy-byom uninstall` only touches those. Set `AGY_BYOM_NO_USER_ENV=1` before `agy-byom sync-antigravity` to opt out.
-   - Like the POSIX hook's `/healthz` check, the variables exist only while the gateway runs: `agy-byom serve` writes them once it listens and removes them on a clean stop, and `sync-antigravity` only writes them while the gateway answers. Antigravity opened while the gateway is stopped uses Google directly. A gateway that crashes or is killed leaves them until it starts again (the Startup entry starts it at login).
+   - **Local TLS & `SSL_CERT_FILE`:** `EnsureLocalCerts` exports non-expired, SHA-256 deduplicated Root CAs from the Windows `ROOT` stores (`CurrentUser` and `LocalMachine`) using native Win32 `crypt32.dll` (zero `powershell.exe`) into UTF-8 `ca-bundle.pem` without BOM. `HKCU\Environment` manages `SSL_CERT_FILE` via `AGY_BYOM_USER_SSL_CERT_FILE` (preserving user/machine overrides and honoring `AGY_BYOM_NO_USER_ENV=1`), and `launch-antigravity.cmd` only sets `SSL_CERT_FILE` when unset.
+   - Values you set yourself (user or machine environment) are kept; `AGY_BYOM_USER_ENV` and `AGY_BYOM_USER_SSL_CERT_FILE` record what agy-byom wrote so a port change or `agy-byom uninstall` only touches those. Set `AGY_BYOM_NO_USER_ENV=1` before `agy-byom sync-antigravity` to opt out.
+   - Like the POSIX hook's `/healthz` check, the variables exist only while the gateway runs: `agy-byom serve` writes them once it listens and removes them on a clean stop, and `sync-antigravity` only writes them while the gateway answers. Antigravity opened while the gateway is stopped uses Google directly. A gateway that crashes is restarted by `serve --supervise`.
    - The variables are written as soon as the gateway runs, before the first BYOM model exists, and they stay when every model is turned off. An Antigravity opened after install therefore already asks the gateway for its model list: models added later in BYOM Studio appear with the picker's refresh button, without quitting Antigravity.
    - Programs already running keep their old environment: run `agy-byom restart-antigravity` once after installing.
-   - **Windows 11 Smart App Control & antivirus:** release `.exe` binaries are SHA-256 verified against `SHA256SUMS.txt` but are not yet Authenticode-signed (`Get-AuthenticodeSignature` reports `NotSigned`). Using `npx -y agy-byom@latest install` avoids PowerShell `irm | iex` / `.ps1` script blocks, **but** it still launches the same unsigned `agy-byom.exe`, so Smart App Control (Event 3077/3033) may still block it until releases are Authenticode-signed. Never disable your security software blindly; if you prefer, you can inspect and build from source with Go 1.26+.
-   - `sync-antigravity` also writes `%APPDATA%\agy-byom\launch-antigravity.cmd`, which starts the first of `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe` and `%ProgramFiles%\Antigravity IDE\Antigravity IDE.exe` with the gateway variables set.
+   - **Windows 11 Smart App Control & antivirus:** release `.exe` binaries are SHA-256 verified against `SHA256SUMS.txt` but are not yet Authenticode-signed (`Get-AuthenticodeSignature` reports `NotSigned`). Using `npx.cmd -y agy-byom@latest install` (and `get.cmd` / `install.cmd`) eliminates `.ps1` / `powershell.exe` / `.vbs` script blocks, **but** it still launches the same unsigned `agy-byom.exe`, so Smart App Control (Event 3077/3033) may still block it until releases are Authenticode-signed. Never disable your security software blindly; if you prefer, you can inspect and build from source with Go 1.26+.
+   - `sync-antigravity` also writes `%APPDATA%\agy-byom\launch-antigravity.cmd`, which starts the first of `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`, `%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe` and `%ProgramFiles%\Antigravity IDE\Antigravity IDE.exe` with the gateway variables set (setting `SSL_CERT_FILE` only when unset).
 
 ---
 

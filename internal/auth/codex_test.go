@@ -621,3 +621,14 @@ func TestFetchModelsCodexRoutingAnd401(t *testing.T) {
 		}
 	}
 }
+
+func TestParseChatGPTModelsPreservesAudioAndVideoModalities(t *testing.T) {
+	raw := []byte(`{"models":[{"slug":"gpt-audio-test","display_name":"GPT Audio","visibility":"list","input_modalities":["text","image","audio","video"]}]}`)
+	models, err := ParseChatGPTModels(raw)
+	if err != nil {
+		t.Fatalf("ParseChatGPTModels: %v", err)
+	}
+	if len(models) != 1 || strings.Join(models[0].Inputs, ",") != "text,image,audio,video" {
+		t.Fatalf("unexpected inputs: %+v", models)
+	}
+}

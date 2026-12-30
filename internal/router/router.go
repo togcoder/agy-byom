@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"agy-byom/internal/config"
@@ -209,9 +210,19 @@ func ResolveWithIndex(cfg config.Config, index *ModelIndex, requestedModel strin
 	// transparently reroute to a capable target, preferring configured fallbacks.
 	needsImage := sig.HasImage && !primary.Model.SupportsMedia("image")
 	needsVideo := sig.HasVideo && !primary.Model.SupportsMedia("video")
-	if cfg.Routing.MultimodalAutoRoute && (needsImage || needsVideo) {
+	// Unsupported audio degrades to a text note, so it is a preference: look for
+	// a target that also hears, but never give up an image or video reroute.
+	needsAudio := sig.HasAudio && !hearsAudio(primary.Provider, primary.Model)
+	required := needsImage || needsVideo || !takesAudioMP4(sig, primary.Provider, primary.Model)
+	if cfg.Routing.MultimodalAutoRoute && (required || needsAudio) {
 		allowFallbackSearch := strings.HasPrefix(primary.Reason, "subagent:") && cfg.Routing.FallbackEnabled
-		if mm, ok := findMultimodalTarget(cfg, catalog, sig, guard, allowFallbackSearch); ok {
+		mm, ok := findMultimodalTarget(cfg, catalog, sig, guard, allowFallbackSearch)
+		if !ok && required && sig.HasAudio {
+			deaf := sig
+			deaf.HasAudio = false
+			mm, ok = findMultimodalTarget(cfg, catalog, deaf, guard, allowFallbackSearch)
+		}
+		if ok {
 			mm.EffortOverride = primary.EffortOverride
 			primary = &mm
 		}
@@ -223,46 +234,76 @@ func ResolveWithIndex(cfg config.Config, index *ModelIndex, requestedModel strin
 	var fallbacks []ResolvedTarget
 	if cfg.Routing.FallbackEnabled {
 		seen := map[string]bool{primary.Ref: true}
-		for _, ref := range cfg.Routing.FallbackOrder {
+		appendFallback := func(ref string) {
 			if target, ok := lookupTarget(catalog, ref); ok && !seen[target.Ref] {
 				if sig.HasVideo && !target.Model.SupportsMedia("video") {
-					continue
+					return
 				}
 				if sig.HasImage && !target.Model.SupportsMedia("image") {
-					continue
+					return
+				}
+				if !takesAudioMP4(sig, target.Provider, target.Model) {
+					return
 				}
 				seen[target.Ref] = true
 				target.Reason = "fallback"
 				fallbacks = append(fallbacks, target)
 			}
 		}
-		// Add any remaining enabled models not already in fallback order
-		for _, p := range cfg.Providers {
-			if !p.Enabled {
-				continue
+
+		poolIsolated := false
+		if pool, inPool := findFallbackPool(cfg, primary.Ref); inPool {
+			for _, ref := range pool.Models {
+				// Full refs only: a bare ID or alias could name another pool's model.
+				if target, ok := lookupTarget(catalog, ref); ok && strings.EqualFold(target.Ref, strings.TrimSpace(ref)) {
+					appendFallback(ref)
+				}
 			}
-			for _, m := range p.Models {
-				if !m.Enabled {
-					continue
-				}
-				ref := p.ID + "/" + m.ID
-				if seen[ref] {
-					continue
-				}
-				if sig.HasVideo && !m.SupportsMedia("video") {
-					continue
-				}
-				if sig.HasImage && !m.SupportsMedia("image") {
-					continue
-				}
-				seen[ref] = true
-				fallbacks = append(fallbacks, ResolvedTarget{
-					Provider: p,
-					Model:    m,
-					Ref:      ref,
-					Reason:   "fallback",
-				})
+			poolIsolated = pool.IsIsolated()
+		}
+		// Pool members keep precedence over spillover, so each group is ordered
+		// on its own.
+		pooled := len(fallbacks)
+
+		if !poolIsolated {
+			for _, ref := range cfg.Routing.FallbackOrder {
+				appendFallback(ref)
 			}
+			// Add any remaining enabled models not already in fallback order
+			for _, p := range cfg.Providers {
+				if !p.Enabled {
+					continue
+				}
+				for _, m := range p.Models {
+					if !m.Enabled {
+						continue
+					}
+					ref := p.ID + "/" + m.ID
+					if seen[ref] {
+						continue
+					}
+					if sig.HasVideo && !m.SupportsMedia("video") {
+						continue
+					}
+					if sig.HasImage && !m.SupportsMedia("image") {
+						continue
+					}
+					if !takesAudioMP4(sig, p, m) {
+						continue
+					}
+					seen[ref] = true
+					fallbacks = append(fallbacks, ResolvedTarget{
+						Provider: p,
+						Model:    m,
+						Ref:      ref,
+						Reason:   "fallback",
+					})
+				}
+			}
+		}
+		if sig.HasAudio {
+			preferAudio(fallbacks[:pooled])
+			preferAudio(fallbacks[pooled:])
 		}
 	}
 
@@ -317,10 +358,37 @@ func ResolveWithIndex(cfg config.Config, index *ModelIndex, requestedModel strin
 	}, nil
 }
 
+// hearsAudio reports whether m declares audio and its dialect can send it.
+func hearsAudio(p config.ProviderConfig, m config.ModelConfig) bool {
+	return m.SupportsMedia("audio") && len(protocol.AudioInputMIMETypes(p.API, p.AuthType)) > 0
+}
+
+// preferAudio moves targets that accept audio to the front, keeping the
+// configured order otherwise.
+func preferAudio(targets []ResolvedTarget) {
+	rank := func(t ResolvedTarget) int {
+		if hearsAudio(t.Provider, t.Model) {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(targets, func(a, b ResolvedTarget) int { return rank(a) - rank(b) })
+}
+
+// takesAudioMP4 reports whether m can receive the request's sound-bearing MP4
+// clips, if it has any: as video, or as audio on a dialect that forwards
+// audio/mp4.
+func takesAudioMP4(sig protocol.RequestSignals, p config.ProviderConfig, m config.ModelConfig) bool {
+	return !sig.HasAudioMP4 || m.SupportsMedia("video") ||
+		m.SupportsMedia("audio") && protocol.ForwardsAudioMP4Video(p.API, p.AuthType)
+}
+
 func findMultimodalTarget(cfg config.Config, catalog map[string]ResolvedTarget, sig protocol.RequestSignals, guard *Guard, allowFallbackSearch bool) (ResolvedTarget, bool) {
 	capable := func(target ResolvedTarget) bool {
 		return (!sig.HasImage || target.Model.SupportsMedia("image")) &&
-			(!sig.HasVideo || target.Model.SupportsMedia("video"))
+			(!sig.HasAudio || hearsAudio(target.Provider, target.Model)) &&
+			(!sig.HasVideo || target.Model.SupportsMedia("video")) &&
+			takesAudioMP4(sig, target.Provider, target.Model)
 	}
 
 	// Preserve the configured multimodal target for every request. Broader
@@ -580,7 +648,7 @@ func isBackgroundUtilityRequest(reqModel string, sig protocol.RequestSignals) bo
 	if l == "flash_lite" || strings.Contains(l, "flash-lite") || strings.Contains(l, "flash_lite") {
 		return true
 	}
-	if sig.HasImage || sig.HasVideo || sig.HasTools || sig.ApproxInputTokens > 4000 {
+	if sig.HasImage || sig.HasAudio || sig.HasVideo || sig.HasAudioMP4 || sig.HasTools || sig.ApproxInputTokens > 4000 {
 		return false
 	}
 	sys := strings.ToLower(sig.SystemPreview)
@@ -602,4 +670,18 @@ func isBackgroundUtilityRequest(reqModel string, sig protocol.RequestSignals) bo
 		}
 	}
 	return false
+}
+
+// findFallbackPool returns the pool listing primaryRef. Pool members match only
+// as full provider/model refs, never by bare model ID or alias, so
+// ValidateConfig's one-pool-per-ref rule also holds for resolved targets.
+func findFallbackPool(cfg config.Config, primaryRef string) (config.FallbackPoolConfig, bool) {
+	for _, pool := range cfg.Routing.FallbackPools {
+		for _, ref := range pool.Models {
+			if strings.EqualFold(strings.TrimSpace(ref), primaryRef) {
+				return pool, true
+			}
+		}
+	}
+	return config.FallbackPoolConfig{}, false
 }

@@ -28,7 +28,9 @@ import (
 // opened while the gateway is stopped gets its native models from Google as
 // if agy-byom were not installed. A gateway that crashes or is killed leaves
 // them until it starts again (the Startup launcher starts it at login).
-// AGY_BYOM_NO_USER_ENV=1 or `agy-byom uninstall` takes them out.
+// AGY_BYOM_NO_USER_ENV=1 or `agy-byom uninstall` takes them out. While the
+// gateway that wrote them still answers, a second one (another port or config
+// folder, opted out or not) leaves them alone.
 //
 // They are written even before the first BYOM model exists. Antigravity reads
 // its environment only when it starts, so an Antigravity opened right after
@@ -43,10 +45,11 @@ import (
 
 // winEnvOwnerVar records the gateway URL agy-byom wrote, so a later port
 // change or uninstall only touches values agy-byom set itself.
+const winEnvOwnerVar = "AGY_BYOM_USER_ENV"
+
 const (
-	winEnvOwnerVar        = "AGY_BYOM_USER_ENV"
-	winEnvSSLCertVar      = "SSL_CERT_FILE"
-	winEnvSSLCertOwnerVar = "AGY_BYOM_USER_SSL_CERT_FILE"
+	winEnvSSLVar      = "SSL_CERT_FILE"
+	winEnvSSLOwnerVar = "AGY_BYOM_USER_SSL_CERT_FILE"
 )
 
 var winEnvURLVars = []string{"CLOUD_CODE_URL", "GOOGLE_GEMINI_BASE_URL", "AICODE_ENDPOINT_URL"}
@@ -63,8 +66,11 @@ type winEnvChange struct {
 }
 
 func winEnvNames() []string {
-	names := append(append([]string{}, winEnvURLVars...), winEnvKeyVars...)
-	return append(names, winEnvOwnerVar, winEnvSSLCertVar, winEnvSSLCertOwnerVar)
+	names := make([]string, 0, len(winEnvURLVars)+len(winEnvKeyVars)+3)
+	names = append(names, winEnvURLVars...)
+	names = append(names, winEnvKeyVars...)
+	names = append(names, winEnvOwnerVar, winEnvSSLVar, winEnvSSLOwnerVar)
+	return names
 }
 
 // planWinEnvInstall returns the changes that point the user environment at
@@ -74,6 +80,9 @@ func planWinEnvInstall(user, machine map[string]string, base string) (changes []
 	return planWinEnvInstallWithBundle(user, machine, base, "")
 }
 
+// planWinEnvInstallWithBundle returns the changes that point the user
+// environment at base and, when bundlePath is non-empty, SSL_CERT_FILE at the
+// combined CA bundle (unless the user or machine already sets SSL_CERT_FILE).
 func planWinEnvInstallWithBundle(user, machine map[string]string, base, bundlePath string) (changes []winEnvChange, kept []string) {
 	owned := user[winEnvOwnerVar]
 	ours := false
@@ -104,20 +113,20 @@ func planWinEnvInstallWithBundle(user, machine map[string]string, base, bundlePa
 		changes = append(changes, winEnvChange{winEnvOwnerVar, base})
 	}
 	if bundlePath != "" {
-		curCert := user[winEnvSSLCertVar]
-		ownedCert := user[winEnvSSLCertOwnerVar]
-		certOurs := false
+		cur := user[winEnvSSLVar]
+		ownedSSL := user[winEnvSSLOwnerVar]
 		switch {
-		case curCert == bundlePath:
-			certOurs = true
-		case curCert == "" && machine[winEnvSSLCertVar] == "", curCert != "" && curCert == ownedCert:
-			changes = append(changes, winEnvChange{winEnvSSLCertVar, bundlePath})
-			certOurs = true
+		case cur == bundlePath:
+			if ownedSSL != bundlePath {
+				changes = append(changes, winEnvChange{winEnvSSLOwnerVar, bundlePath})
+			}
+		case cur == "" && machine[winEnvSSLVar] == "", cur != "" && ownedSSL != "" && cur == ownedSSL:
+			changes = append(changes, winEnvChange{winEnvSSLVar, bundlePath})
+			if ownedSSL != bundlePath {
+				changes = append(changes, winEnvChange{winEnvSSLOwnerVar, bundlePath})
+			}
 		default:
-			kept = append(kept, winEnvSSLCertVar)
-		}
-		if certOurs && ownedCert != bundlePath {
-			changes = append(changes, winEnvChange{winEnvSSLCertOwnerVar, bundlePath})
+			kept = append(kept, winEnvSSLVar)
 		}
 	}
 	return changes, kept
@@ -125,10 +134,6 @@ func planWinEnvInstallWithBundle(user, machine map[string]string, base, bundlePa
 
 // planWinEnvRemove returns the changes that take out what agy-byom wrote.
 func planWinEnvRemove(user map[string]string, base string) []winEnvChange {
-	return planWinEnvRemoveWithBundle(user, base, "")
-}
-
-func planWinEnvRemoveWithBundle(user map[string]string, base, bundlePath string) []winEnvChange {
 	owned := user[winEnvOwnerVar]
 	var changes []winEnvChange
 	for _, n := range winEnvURLVars {
@@ -142,31 +147,14 @@ func planWinEnvRemoveWithBundle(user map[string]string, base, bundlePath string)
 	if owned != "" {
 		changes = append(changes, winEnvChange{Name: winEnvOwnerVar})
 	}
-	ownedCert := user[winEnvSSLCertOwnerVar]
-	if curCert := user[winEnvSSLCertVar]; curCert != "" && ((bundlePath != "" && curCert == bundlePath) || (ownedCert != "" && curCert == ownedCert)) {
-		changes = append(changes, winEnvChange{Name: winEnvSSLCertVar})
+	ownedSSL := user[winEnvSSLOwnerVar]
+	if cur := user[winEnvSSLVar]; cur != "" && ownedSSL != "" && cur == ownedSSL {
+		changes = append(changes, winEnvChange{Name: winEnvSSLVar})
 	}
-	if ownedCert != "" {
-		changes = append(changes, winEnvChange{Name: winEnvSSLCertOwnerVar})
+	if ownedSSL != "" {
+		changes = append(changes, winEnvChange{Name: winEnvSSLOwnerVar})
 	}
 	return changes
-}
-
-// winEnvScript renders the PowerShell that applies changes. SetEnvironmentVariable
-// with the User target writes HKCU\Environment and broadcasts WM_SETTINGCHANGE,
-// so programs started from Explorer afterwards see the new values.
-func winEnvScript(changes []winEnvChange) string {
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	var b strings.Builder
-	b.WriteString("$ErrorActionPreference='Stop'")
-	for _, c := range changes {
-		v := "$null"
-		if c.Value != "" {
-			v = quote(c.Value)
-		}
-		fmt.Fprintf(&b, "; [Environment]::SetEnvironmentVariable(%s, %s, 'User')", quote(c.Name), v)
-	}
-	return b.String()
 }
 
 // readWinEnv reads names from the user (machine=false) or machine
@@ -174,7 +162,7 @@ func winEnvScript(changes []winEnvChange) string {
 // replaced in tests.
 var (
 	readWinEnv  = readWinEnvRegistry
-	writeWinEnv = writeWinEnvPowerShell
+	writeWinEnv = writeWinEnvRegistry
 )
 
 // A test binary never reaches the real HKCU\Environment: it reads an empty
@@ -188,21 +176,19 @@ func init() {
 	}
 }
 
-func writeWinEnvPowerShell(changes []winEnvChange) error {
-	out, err := runHiddenCmd("powershell", "-NoProfile", "-NonInteractive", "-Command", winEnvScript(changes))
-	if err != nil {
-		if detail := formatServiceCmdOutput(out); detail != "" {
-			return fmt.Errorf("%w: %s", err, detail)
-		}
-		return err
-	}
-	return nil
-}
-
 // syncWindowsUserEnv points the user environment at base (install=true) or
 // takes out what agy-byom wrote. It returns the variables kept because the
 // user had set them, and writes nothing when no change is needed.
-func syncWindowsUserEnv(base, bundlePath string, install bool) (kept []string, err error) {
+func syncWindowsUserEnv(base string, install bool) (kept []string, err error) {
+	return syncWindowsUserEnvWithBundle(base, "", install)
+}
+
+// syncWindowsUserEnvWithBundle points the user environment at base and
+// bundlePath (install=true) or takes out what agy-byom wrote. It returns the
+// variables kept because the user had set them, and writes nothing when no
+// change is needed. base is the caller's gateway; "" is an explicit removal
+// (uninstall, --remove).
+func syncWindowsUserEnvWithBundle(base, bundlePath string, install bool) (kept []string, err error) {
 	if os.Getenv("AGY_BYOM_NO_USER_ENV") == "1" {
 		install = false
 	}
@@ -210,12 +196,15 @@ func syncWindowsUserEnv(base, bundlePath string, install bool) (kept []string, e
 	if err != nil {
 		return nil, fmt.Errorf("read user environment: %w", err)
 	}
+	if owned := user[winEnvOwnerVar]; base != "" && owned != "" && owned != base && gatewayAnswers(owned) {
+		return nil, nil // another running gateway's variables
+	}
 	var changes []winEnvChange
 	if install {
 		machine, _ := readWinEnv(true, winEnvNames())
 		changes, kept = planWinEnvInstallWithBundle(user, machine, base, bundlePath)
 	} else {
-		changes = planWinEnvRemoveWithBundle(user, base, bundlePath)
+		changes = planWinEnvRemove(user, base)
 	}
 	if len(changes) == 0 {
 		return kept, nil
@@ -224,6 +213,47 @@ func syncWindowsUserEnv(base, bundlePath string, install bool) (kept []string, e
 		return kept, fmt.Errorf("write user environment: %w", err)
 	}
 	return kept, nil
+}
+
+// normalizeWinPathEntry trims whitespace and trailing path separators (except
+// drive roots like "C:\") so case-insensitive PATH membership checks work.
+func normalizeWinPathEntry(p string) string {
+	p = strings.TrimSpace(p)
+	for len(p) > 3 && (strings.HasSuffix(p, `\`) || strings.HasSuffix(p, "/")) {
+		p = p[:len(p)-1]
+	}
+	return p
+}
+
+// appendPathEntry appends binDir to a semicolon-delimited Windows PATH string
+// if not already present (case-insensitive). Empty segments are dropped so
+// leading or duplicate semicolons are never produced.
+func appendPathEntry(cur, binDir string) (next string, added bool) {
+	dir := strings.TrimSpace(binDir)
+	if dir == "" {
+		return cur, false
+	}
+	normDir := normalizeWinPathEntry(dir)
+	var parts []string
+	for _, seg := range strings.Split(cur, ";") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if strings.EqualFold(normalizeWinPathEntry(seg), normDir) {
+			return cur, false
+		}
+		parts = append(parts, seg)
+	}
+	parts = append(parts, dir)
+	return strings.Join(parts, ";"), true
+}
+
+// EnsureWindowsUserPath adds binDir to HKCU\Environment Path on Windows if it
+// is not already present (case-insensitive) and broadcasts WM_SETTINGCHANGE.
+// On non-Windows platforms it is a no-op.
+func EnsureWindowsUserPath(binDir string) (added bool, err error) {
+	return ensureWindowsUserPath(binDir)
 }
 
 // windowsUserEnvActive reports whether the user environment's CLOUD_CODE_URL
@@ -254,15 +284,20 @@ func ClaimWindowsUserEnv(cfg config.Config) (release func(), err error) {
 }
 
 // ClaimWindowsUserEnvWithBundle is like ClaimWindowsUserEnv and also sets
-// SSL_CERT_FILE to bundlePath when non-empty so gRPC clients trust local TLS.
+// SSL_CERT_FILE to bundlePath when non-empty (preserving user/machine overrides).
 func ClaimWindowsUserEnvWithBundle(cfg config.Config, bundlePath string) (release func(), err error) {
 	if runtime.GOOS != "windows" {
 		return func() {}, nil
 	}
-	return claimWinEnv(cfg, bundlePath)
+	return claimWinEnvWithBundle(cfg, bundlePath)
 }
 
-func claimWinEnv(cfg config.Config, bundlePath string) (func(), error) {
-	_, err := syncWindowsUserEnv(EndpointBase(cfg), bundlePath, true)
-	return func() { _, _ = syncWindowsUserEnv("", bundlePath, false) }, err
+func claimWinEnv(cfg config.Config) (func(), error) {
+	return claimWinEnvWithBundle(cfg, "")
+}
+
+func claimWinEnvWithBundle(cfg config.Config, bundlePath string) (func(), error) {
+	base := EndpointBase(cfg)
+	_, err := syncWindowsUserEnvWithBundle(base, bundlePath, true)
+	return func() { _, _ = syncWindowsUserEnv(base, false) }, err
 }

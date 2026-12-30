@@ -38,6 +38,9 @@ _Avoid_: Disabled model, private model
 The operator-controlled rule for which failed upstream outcomes move a request onto the next target; transient and capacity failures always qualify, and extra statuses can be added on top.
 _Avoid_: Retry policy, failover list
 
+**Fallback Pool**:
+A named set of provider/model refs (`routing.fallbackPools`) that fail over only among themselves unless the pool is not isolated.
+
 **Payload Error**:
 An upstream rejection caused by the request itself rather than the target, so every target on the same endpoint would reject it identically.
 _Avoid_: Client error, bad key

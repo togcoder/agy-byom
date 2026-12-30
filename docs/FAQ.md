@@ -50,6 +50,26 @@ agy-byom lists only what ChatGPT reports for your account. Run `agy-byom chatgpt
 
 Tracked in [#52](https://github.com/minhdevtry/agy-byom/issues/52). The forked conversation sends its requests straight to Google without touching the gateway, so agy-byom never sees them; this looks like `agy`'s own fork logic. Workaround: re-select the BYOM model in the forked conversation.
 
+## How do I add an API-key gateway alongside ChatGPT?
+
+Choose an unused provider ID. Reusing an ID updates that provider. Set `TEAM_GATEWAY_KEY` to a key issued by the gateway, then replace the example URL and model ID below. Keep ChatGPT sign-in separate. Never copy OAuth tokens or another provider's headers into this entry.
+
+```bash
+agy-byom add-provider --id team-gateway --base-url https://gateway.example/team/v1 \
+  --api openai-compatible --auth bearer --api-key-env TEAM_GATEWAY_KEY \
+  --model example-model
+```
+
+Choose the pair that matches the gateway's protocol. With the base URL above, **Test** in BYOM Studio sends a POST to the path shown.
+
+| `--api` | `--auth` | Request path |
+| --- | --- | --- |
+| `openai-compatible` | `bearer` | `/team/v1/chat/completions` |
+| `openai-responses` | `bearer` | `/team/v1/responses` |
+| `anthropic-messages` | `apiKey` | `/team/v1/messages` |
+
+A 404 usually calls for checking the base path and protocol. For a 401, check the gateway key and authentication type. `--api-key-env` keeps the key out of the command line, but the CLI still [saves it locally](../PRIVACY.md).
+
 ## Requests fail
 
 ### HTTP 400 mentioning tool calls, tool IDs or thought signatures
@@ -64,11 +84,39 @@ The key is wrong, expired or lacks access to that model. `agy-byom doctor` probe
 
 By default the gateway falls back only on network errors, `5xx`, `408`, `429` and context overflow. Add more statuses with `agy-byom settings --fallback-on-statuses 402,403` (accepts codes, `4xx`, `5xx` or `any`; request-level 400-class errors stay capped as described above).
 
+### Keep failover inside a group of keys or models (fallback pools)
+
+By default every model shares `routing.fallbackOrder`, followed by the remaining enabled models. To keep a group apart, add it to `routing.fallbackPools` in `config.json` or in **BYOM Studio → More → Routing → Fallback pools**:
+
+```json
+"fallbackPools": {
+  "carbon": { "models": ["paid-1/gemini-4-carbon", "paid-2/gemini-4-carbon"] }
+}
+```
+
+- Fallbacks apply only while `routing.fallbackEnabled` is on.
+- Write every entry as `provider/model-id`. Bare model IDs and aliases are ignored, and `agy-byom doctor` reports them.
+- A model can belong to one pool only.
+- A pool is isolated unless you set `"isolated": false`: when the request's primary model is in the pool, only pool members are tried. With `false`, pool members go first, then the global order.
+- Isolation applies to fallbacks. Routing rules (tiers, subagents, multimodal reroute) still choose the primary model, and that model decides which pool is used.
+
 ### I am behind a corporate proxy
 
 Set `agy-byom settings --proxy-url http://proxy.example.net:8080`. Loopback targets always connect directly, `NO_PROXY` is honored, and `HTTP_PROXY`/`HTTPS_PROXY` apply when no URL is set. Details: [Optional outbound proxy](../README.md#optional-outbound-proxy).
 
 ## Install, update and removal
+
+### Going back to an older version after adding a `gemini-native` provider
+
+Version 1.5.13 and older do not know the `gemini-native` dialect and reject the whole configuration, so none of your providers load. Before you downgrade, edit `config.json` (`~/.config/agy-byom/` on Linux, `~/Library/Application Support/agy-byom/` on macOS, `%AppData%\agy-byom\` on Windows) and keep a copy of it. For each `gemini-native` provider, either remove it, or for Google AI Studio set:
+
+```json
+"api": "openai-compatible",
+"auth": "bearer",
+"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai"
+```
+
+If you already downgraded, make the same edit and start the gateway again.
 
 ### `agy-byom: command not found`
 
@@ -76,7 +124,7 @@ Add `~/.local/bin` to your `PATH`. On macOS: [TROUBLESHOOTING_MACOS.md, section 
 
 ### The Windows installer fails while reading `SHA256SUMS`
 
-Fixed in v1.5.3 ([#34](https://github.com/minhdevtry/agy-byom/issues/34)). Re-run the PowerShell one-liner from the [README](../README.md#install--update) to get the current installer.
+Fixed in v1.5.3 ([#34](https://github.com/minhdevtry/agy-byom/issues/34)). Re-run `npx.cmd -y agy-byom@latest install` or the `get.cmd` fallback from the [README](../README.md#install--update) to get the current installer (`.ps1` installers have been replaced by `get.cmd` / `install.cmd`).
 
 ### `agy-byom check-update` says 403 or "update check failed"
 

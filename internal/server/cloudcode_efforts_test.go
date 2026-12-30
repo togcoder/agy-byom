@@ -8,6 +8,31 @@ import (
 	"agy-byom/internal/config"
 )
 
+func TestPickDisplayThinkingLevelsIncludesOff(t *testing.T) {
+	model := config.ModelConfig{
+		Reasoning: true,
+		Thinking: config.ThinkingConfig{
+			Mode:    "anthropic-adaptive",
+			Efforts: []string{"off", "low", "high", "max"},
+		},
+	}
+	got := pickDisplayThinkingLevels(model)
+	want := []thinkingLevelSpec{
+		{suffix: "off", display: "Off", levelNum: 0},
+		{suffix: "low", display: "Low", levelNum: 1},
+		{suffix: "high", display: "High", levelNum: 3},
+		{suffix: "max", display: "Max", levelNum: 4},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d levels, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("level %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestPickDisplayThinkingLevelsIncludesMaxAndUltra(t *testing.T) {
 	model := config.ModelConfig{
 		Reasoning: true,

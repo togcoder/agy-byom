@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
 	"agy-byom/internal/antigravity"
 	"agy-byom/internal/config"
+	"agy-byom/internal/termux"
 )
 
 // fixStatus is the outcome of one self-heal step.
@@ -70,23 +72,61 @@ type fixEnv struct {
 	GOOS           string
 }
 
-// pruneDanglingFallback drops fallbackOrder entries that name no configured
-// provider/model. Only this list is rewritten: removing an entry cannot change
-// which model answers a request, unlike the single-value routing fields.
+// pruneDanglingFallback drops fallbackOrder and fallbackPools entries that name
+// no configured provider/model. Only these lists are rewritten: removing an entry
+// cannot change which primary model answers a request, unlike single-value routing fields.
 func pruneDanglingFallback(cfg config.Config) (config.Config, []string) {
 	var removed []string
 	var kept []string
+	var removedOrder bool
 	for _, ref := range cfg.Routing.FallbackOrder {
 		probe := config.Config{Providers: cfg.Providers}
 		probe.Routing.FallbackOrder = []string{ref}
 		if len(danglingRoutingRefs(probe)) > 0 {
 			removed = append(removed, ref)
+			removedOrder = true
 			continue
 		}
 		kept = append(kept, ref)
 	}
-	if len(removed) > 0 {
+	if removedOrder {
 		cfg.Routing.FallbackOrder = kept
+	}
+	if len(cfg.Routing.FallbackPools) > 0 {
+		names := make([]string, 0, len(cfg.Routing.FallbackPools))
+		for name := range cfg.Routing.FallbackPools {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		updatedPools := make(map[string]config.FallbackPoolConfig, len(cfg.Routing.FallbackPools))
+		poolsChanged := false
+		for _, name := range names {
+			pool := cfg.Routing.FallbackPools[name]
+			var keptPool []string
+			for _, ref := range pool.Models {
+				probe := config.Config{Providers: cfg.Providers}
+				probe.Routing.FallbackPools = map[string]config.FallbackPoolConfig{name: {Models: []string{ref}}}
+				if len(danglingRoutingRefs(probe)) > 0 {
+					removed = append(removed, ref)
+					poolsChanged = true
+					continue
+				}
+				keptPool = append(keptPool, ref)
+			}
+			if len(keptPool) > 0 {
+				updatedPools[name] = config.FallbackPoolConfig{
+					Models:   keptPool,
+					Isolated: pool.Isolated,
+				}
+			}
+		}
+		if poolsChanged {
+			if len(updatedPools) == 0 {
+				cfg.Routing.FallbackPools = nil
+			} else {
+				cfg.Routing.FallbackPools = updatedPools
+			}
+		}
 	}
 	return cfg, removed
 }
@@ -207,7 +247,7 @@ func fixRouting(e fixEnv, cfg config.Config) []fixResult {
 
 	var manual []string
 	for _, line := range danglingRoutingRefs(cfg) {
-		if !strings.Contains(line, "fallbackOrder[") {
+		if !strings.Contains(line, "fallbackOrder[") && !strings.Contains(line, "fallbackPools.") {
 			manual = append(manual, line)
 		}
 	}
@@ -258,6 +298,9 @@ func realFixEnv(store *config.Store) fixEnv {
 			return resp.StatusCode == http.StatusOK
 		},
 		RestartGateway: func() error {
+			if termux.Active() {
+				return errors.New("Termux has no service manager: run `agy-byom serve` in its own session")
+			}
 			if antigravity.ServiceInstalled() {
 				if ok, err := antigravity.RestartService(); err != nil {
 					return err
@@ -331,10 +374,19 @@ func pendingAntigravityItems(cfg config.Config) int {
 	if hookPending(st) {
 		n++
 	}
+	if windowsUserEnvPending(runtime.GOOS, os.Getenv("AGY_BYOM_NO_USER_ENV"), st) {
+		n++
+	}
 	if ideSyncPending(cfg, st.IDE) {
 		n++
 	}
 	return n
+}
+
+// windowsUserEnvPending reports whether Windows is missing the gateway URL in
+// HKCU\Environment (unless the user opted out via AGY_BYOM_NO_USER_ENV=1).
+func windowsUserEnvPending(goos, noUserEnv string, st antigravity.SyncStatus) bool {
+	return goos == "windows" && noUserEnv != "1" && !st.DesktopHook.UserEnv
 }
 
 // hookPending reports whether the shell hook is still missing. A hook whose

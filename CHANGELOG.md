@@ -6,6 +6,35 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Termux (Android)**: an `android-arm64` release binary, picked by `get.sh` and the npm installer. In Termux agy-byom reads DNS servers and CA certificates from `$PREFIX`, and `install` skips the background service instead of failing on a missing `systemctl`. See [docs/TERMUX.md](docs/TERMUX.md) ([#126](https://github.com/minhdevtry/agy-byom/issues/126)).
+
+## [1.6.0] - 2026-12-29
+
+### Added
+- **Native Gemini provider dialect** (`gemini-native`, `x-goog-api-key` auth), the `gemini-level` thinking mode and per-model `stopSequences` ([#118](https://github.com/minhdevtry/agy-byom/pull/118)). Thanks [@SUGirlBae](https://github.com/SUGirlBae).
+  - Requests and responses keep fields the gateway does not model (Google Search, code execution, response schemas, grounding metadata), and tool JSON Schema is sent as `parametersJsonSchema`.
+  - Gemini 2.5 models get `thinkingBudget`, newer models a `thinkingLevel` they support; thinking tokens count as output tokens.
+  - Inline audio covers the documented Gemini types, including M4A, AAC and FLAC.
+  - `snake_case` requests are accepted, and fields the Gemini API rejects (`requestType`, `userAgent`, more than 5 stop sequences) are dropped.
+  - Model discovery lists only `generateContent` models and takes reasoning support from the listing. Models added by hand get it from their ID.
+- **Fallback pools** (`routing.fallbackPools`) that fail over only among their own models; BYOM Studio keeps them up to date when providers or models are renamed or removed ([#87](https://github.com/minhdevtry/agy-byom/issues/87), [#88](https://github.com/minhdevtry/agy-byom/pull/88)). Thanks [@alcantaraw](https://github.com/alcantaraw).
+- **"Off" thinking level** in the model picker for models that declare it ([#107](https://github.com/minhdevtry/agy-byom/pull/107)). Thanks [@niyyistorm](https://github.com/niyyistorm).
+- **Inline audio and sound-bearing MP4** on dialects that can send them ([#119](https://github.com/minhdevtry/agy-byom/pull/119)). Thanks [@merterenturkucu](https://github.com/merterenturkucu).
+- **Windows: supervised autostart.** The gateway starts from `HKCU\...\Run` as `serve --supervise`, restarts after a crash and logs to `%APPDATA%\agy-byom\logs\gateway.log` ([#113](https://github.com/minhdevtry/agy-byom/pull/113), [#101](https://github.com/minhdevtry/agy-byom/issues/101)). Thanks [@alcantaraw](https://github.com/alcantaraw).
+
+### Changed
+- **Windows no longer uses PowerShell or VBScript.** `get.cmd` and `install.cmd` replace `get.ps1` and `install.ps1`; the old `.ps1` URLs stop working. Updating from 1.5.13 or earlier with Studio Update, `agy-byom update` or `install` moves the autostart from the Startup `agy-byom.vbs` to the `Run` key ([#113](https://github.com/minhdevtry/agy-byom/pull/113)).
+
+### Fixed
+- **Windows: voice dictation behind TLS inspection.** The gateway exports the Windows root certificates and sets `SSL_CERT_FILE` ([#97](https://github.com/minhdevtry/agy-byom/issues/97)). Thanks [@null000000000](https://github.com/null000000000) and [@kang49](https://github.com/kang49).
+- **Windows: install and restart** wait for the gateway to answer, so the user environment variables are no longer removed by a startup race; `fix` repairs them when missing ([#114](https://github.com/minhdevtry/agy-byom/pull/114)).
+- **Windows: a second `agy-byom serve`** (another port or config folder, or with `AGY_BYOM_NO_USER_ENV=1`) no longer repoints or removes the running gateway's variables in `HKCU\Environment`.
+- **Large Cloud Code requests** are forwarded whole instead of being truncated, with synthetic thought signatures removed ([#104](https://github.com/minhdevtry/agy-byom/pull/104)). Thanks [@enderzcx](https://github.com/enderzcx).
+
+### Upgrade notes
+- **Downgrading:** 1.5.x cannot open a configuration that contains a `gemini-native` provider. Change or remove it first ([FAQ](docs/FAQ.md#going-back-to-an-older-version-after-adding-a-gemini-native-provider)). 1.5.x also drops `fallbackPools` when it saves the config. On Windows, run `agy-byom uninstall` with 1.6.0 before installing 1.5.x, because 1.5.x does not know `serve --supervise`.
+
 ## [1.5.13] - 2026-12-21
 
 ### Added

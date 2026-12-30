@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"strings"
 )
 
@@ -121,6 +122,13 @@ type GeminiRequest struct {
 	GenerationConfig  *GeminiGenConfig  `json:"generationConfig,omitempty"`
 	SafetySettings    []json.RawMessage `json:"safetySettings,omitempty"`
 	CachedContent     string            `json:"cachedContent,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiRequest) MarshalJSON() ([]byte, error) {
+	type plain GeminiRequest
+	return encodeExtra(plain(v), v.Extra)
 }
 
 func (r *GeminiRequest) EffectiveSystem() *GeminiContent {
@@ -143,22 +151,46 @@ type GeminiPart struct {
 	FileData         *GeminiFileData         `json:"fileData,omitempty"`
 	FunctionCall     *GeminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *GeminiFunctionResponse `json:"functionResponse,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+	// EmptyText records an explicit "text":"", which omitempty would drop and
+	// leave a signature-only part without data.
+	EmptyText bool `json:"-"`
+}
+
+func (p GeminiPart) MarshalJSON() ([]byte, error) {
+	type plain GeminiPart
+	extra := p.Extra
+	if p.EmptyText && p.Text == "" {
+		extra = map[string]json.RawMessage{"text": json.RawMessage(`""`)}
+		maps.Copy(extra, p.Extra)
+	}
+	return encodeExtra(plain(p), extra)
 }
 
 type GeminiInlineData struct {
-	MimeType string `json:"mimeType"`
-	Data     string `json:"data"`
+	MimeType    string `json:"mimeType"`
+	Data        string `json:"data"`
+	DisplayName string `json:"displayName,omitempty"` // referenced by $ref in function responses
 }
 
 type GeminiFileData struct {
-	MimeType string `json:"mimeType,omitempty"`
-	FileURI  string `json:"fileUri"`
+	MimeType    string `json:"mimeType,omitempty"`
+	FileURI     string `json:"fileUri"`
+	DisplayName string `json:"displayName,omitempty"`
 }
 
 type GeminiFunctionCall struct {
 	ID   string         `json:"id,omitempty"`
 	Name string         `json:"name"`
 	Args map[string]any `json:"args"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiFunctionCall) MarshalJSON() ([]byte, error) {
+	type plain GeminiFunctionCall
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiFunctionResponse struct {
@@ -166,10 +198,24 @@ type GeminiFunctionResponse struct {
 	Name     string         `json:"name"`
 	Response map[string]any `json:"response"`
 	Parts    []GeminiPart   `json:"parts,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiFunctionResponse) MarshalJSON() ([]byte, error) {
+	type plain GeminiFunctionResponse
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiTool struct {
 	FunctionDeclarations []GeminiFunctionDeclaration `json:"functionDeclarations,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiTool) MarshalJSON() ([]byte, error) {
+	type plain GeminiTool
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiFunctionDeclaration struct {
@@ -177,6 +223,13 @@ type GeminiFunctionDeclaration struct {
 	Description          string         `json:"description,omitempty"`
 	Parameters           map[string]any `json:"parameters,omitempty"`
 	ParametersJsonSchema map[string]any `json:"parametersJsonSchema,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiFunctionDeclaration) MarshalJSON() ([]byte, error) {
+	type plain GeminiFunctionDeclaration
+	return encodeExtra(plain(v), v.Extra)
 }
 
 // EffectiveParameters returns the tool parameter schema regardless of whether
@@ -190,11 +243,25 @@ func (f GeminiFunctionDeclaration) EffectiveParameters() map[string]any {
 
 type GeminiToolConfig struct {
 	FunctionCallingConfig *GeminiFunctionCallingConfig `json:"functionCallingConfig,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiToolConfig) MarshalJSON() ([]byte, error) {
+	type plain GeminiToolConfig
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiFunctionCallingConfig struct {
 	Mode                 string   `json:"mode,omitempty"` // AUTO, ANY, NONE
 	AllowedFunctionNames []string `json:"allowedFunctionNames,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiFunctionCallingConfig) MarshalJSON() ([]byte, error) {
+	type plain GeminiFunctionCallingConfig
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiGenConfig struct {
@@ -205,12 +272,32 @@ type GeminiGenConfig struct {
 	StopSequences    []string              `json:"stopSequences,omitempty"`
 	ResponseMimeType string                `json:"responseMimeType,omitempty"`
 	ThinkingConfig   *GeminiThinkingConfig `json:"thinkingConfig,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiGenConfig) MarshalJSON() ([]byte, error) {
+	type plain GeminiGenConfig
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiThinkingConfig struct {
 	IncludeThoughts bool   `json:"includeThoughts,omitempty"`
 	ThinkingBudget  int    `json:"thinkingBudget,omitempty"`
+	ZeroBudget      bool   `json:"-"`                       // send "thinkingBudget":0, which omitempty would drop
 	ThinkingLevel   string `json:"thinkingLevel,omitempty"` // MINIMAL, LOW, MEDIUM, HIGH
+}
+
+// MarshalJSON emits an explicit zero budget when ZeroBudget is set.
+func (c GeminiThinkingConfig) MarshalJSON() ([]byte, error) {
+	type plain GeminiThinkingConfig
+	if !c.ZeroBudget {
+		return json.Marshal(plain(c))
+	}
+	return json.Marshal(struct {
+		plain
+		ThinkingBudget int `json:"thinkingBudget"`
+	}{plain: plain(c)})
 }
 
 // GeminiResponse models GenerateContentResponse (used for both unary and SSE chunks).
@@ -219,12 +306,28 @@ type GeminiResponse struct {
 	UsageMetadata *GeminiUsageMetadata `json:"usageMetadata,omitempty"`
 	ModelVersion  string               `json:"modelVersion,omitempty"`
 	ResponseID    string               `json:"responseId,omitempty"`
+	// PromptFeedback carries the block reason when a prompt yields no candidates.
+	PromptFeedback json.RawMessage `json:"promptFeedback,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiResponse) MarshalJSON() ([]byte, error) {
+	type plain GeminiResponse
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiCandidate struct {
 	Content      *GeminiContent `json:"content,omitempty"`
 	FinishReason string         `json:"finishReason,omitempty"`
 	Index        int            `json:"index"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiCandidate) MarshalJSON() ([]byte, error) {
+	type plain GeminiCandidate
+	return encodeExtra(plain(v), v.Extra)
 }
 
 type GeminiUsageMetadata struct {
@@ -233,6 +336,13 @@ type GeminiUsageMetadata struct {
 	TotalTokenCount         int `json:"totalTokenCount,omitempty"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount,omitempty"`
 	ThoughtsTokenCount      int `json:"thoughtsTokenCount,omitempty"`
+
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+func (v GeminiUsageMetadata) MarshalJSON() ([]byte, error) {
+	type plain GeminiUsageMetadata
+	return encodeExtra(plain(v), v.Extra)
 }
 
 // GeminiModelList is returned by GET /v1beta/models and GET /models.

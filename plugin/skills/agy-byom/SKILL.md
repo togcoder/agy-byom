@@ -47,7 +47,8 @@ When shell access is available, all common setup and diagnostics tasks run clean
   - **CLI (all OSes, SHA-256 verified + plugin refresh + service restart):** `agy-byom update --yes --json` (or `agy-byom update` interactively; `--force` reinstalls)
   - **Fresh install / fallback one-liners:**
     - macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash`
-    - Windows: `irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex` (lock-safe `.old` staging for running `agy-byom.exe`)
+    - Windows (recommended, avoids PowerShell `npx.ps1` ExecutionPolicy blocks; pass `--no-restart` when an AI agent must not reload Antigravity): `npx.cmd -y agy-byom@latest install`
+    - Windows (fallback without Node.js, zero `.ps1`): `curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "%TEMP%\agy-byom-get.cmd" && "%TEMP%\agy-byom-get.cmd"` (lock-safe `.old` staging for running `agy-byom.exe`)
 - `agy-byom update --check --json` (or `agy-byom check-update --json`) runs an on-demand check; `update.mode: "off"` in config/Studio or `AGY_BYOM_NO_UPDATE_CHECK=1` turns automatic checks off.
 - **Repository boundary:** HTTP updates (`POST /api/v1/update/apply` / Studio) always use the build-time official repository (`minhdevtry/agy-byom` by default, or `UPDATE_REPO` at build time) and reject repo overrides; only CLI `agy-byom update --repo owner/repo` allows an explicit override and emits a security warning. Note that `agy-byom` never patches Antigravity app files (`Antigravity.app`, `app.asar`, `language_server`), and release builds (`BUILD_ORIGIN=release`) automatically refresh an already-installed Studio plugin on `serve` startup when versions differ.
 

@@ -35,7 +35,8 @@ var (
 		cmd.Stderr = os.Stderr
 		return cmd.Run()
 	}
-	restartServiceFn = antigravity.RestartService
+	restartServiceFn   = antigravity.RestartService
+	migrateAutostartFn = antigravity.MigrateLegacyAutostart
 )
 
 func cmdUpdate(args []string) error {
@@ -361,6 +362,11 @@ func finishUpdate(opts finishUpdateOpts) (bool, error) {
 
 	restarted := false
 	if opts.Restart {
+		// v1.5.13 hands the update to this binary with only a Startup .vbs, which
+		// RestartService does not read. Move it to the Run key first.
+		if err := migrateAutostartFn(opts.TargetPath); err != nil {
+			postErrs = append(postErrs, fmt.Errorf("migrate autostart: %w", err))
+		}
 		var rerr error
 		restarted, rerr = restartServiceFn()
 		if rerr != nil {

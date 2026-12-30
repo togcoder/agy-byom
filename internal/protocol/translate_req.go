@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -244,7 +245,7 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 							Data:      p.InlineData.Data,
 						},
 					})
-				} else if isMimePrefix(mime, "image/") || isMimePrefix(mime, "video/") {
+				} else if isMimePrefix(mime, "image/") || isMimePrefix(mime, "video/") || isMimePrefix(mime, "audio/") {
 					blocks = append(blocks, AnthropicContentBlock{
 						Type: "text",
 						Text: fmt.Sprintf("[Attached inline media (%s) — not supported by selected model or transport]", mime),
@@ -321,6 +322,7 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 	out.Messages = messages
 
 	// 5. Sampling & Thinking / Effort config
+	var incomingStops []string
 	if req.GenerationConfig != nil {
 		gc := req.GenerationConfig
 		if gc.Temperature != nil {
@@ -338,9 +340,10 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 		if gc.TopK != nil && *gc.TopK > 0 {
 			out.TopK = gc.TopK
 		}
-		if len(gc.StopSequences) > 0 {
-			out.StopSequences = gc.StopSequences
-		}
+		incomingStops = gc.StopSequences
+	}
+	if merged := mergeStopSequences(incomingStops, opts.Model.StopSequences); len(merged) > 0 {
+		out.StopSequences = merged
 	}
 
 	applyThinkingConfig(out, req, opts)
@@ -490,6 +493,27 @@ func resolveMaxOutputTokens(req *GeminiRequest, opts TranslateOptions) int {
 	return maxOut
 }
 
+// declaresOff reports whether the user listed "off" for the model, which is the
+// opt-in for sending an explicit "none" upstream; many upstreams reject it.
+func declaresOff(m config.ModelConfig) bool {
+	return slices.ContainsFunc(m.Thinking.Efforts, func(e string) bool { return strings.EqualFold(strings.TrimSpace(e), "off") })
+}
+
+func mergeStopSequences(incoming, configured []string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, list := range [][]string{incoming, configured} {
+		for _, s := range list {
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func thinkingOff(effort string) bool {
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	return effort == "off" || effort == "none"
@@ -542,12 +566,26 @@ func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts Transla
 	}
 
 	switch mode {
-	case "anthropic-adaptive":
+	case "anthropic-adaptive", "gemini-level":
 		efforts := opts.Model.Thinking.Efforts
+		// The picker offers "Off" and "Minimal" to models declaring "off", but
+		// the API has neither as an effort.
+		if declaresOff(opts.Model) {
+			efforts = slices.DeleteFunc(slices.Clone(efforts), func(e string) bool {
+				switch strings.ToLower(strings.TrimSpace(e)) {
+				case "off", "none", "minimal":
+					return true
+				}
+				return false
+			})
+		}
 		if len(efforts) == 0 {
 			efforts = []string{"low", "medium", "high", "max"}
 		}
 		effort := clampEffort(requestedEffort, efforts)
+		if requestedEffort == "minimal" && declaresOff(opts.Model) {
+			effort = clampEffort("low", efforts)
+		}
 		out.Thinking = &AnthropicThinking{Type: "adaptive"}
 		if effort != "" {
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
@@ -676,7 +714,15 @@ func serializeToolResponse(resp map[string]any) string {
 
 // normalizeJSONSchema converts Gemini uppercase schema types (OBJECT, STRING, ...)
 // and string-encoded integer keywords recursively to standard JSON Schema.
+// Only the root schema synthesizes an empty "properties": {} map when omitted;
+// nested object nodes without "properties" (e.g. call_mcp_tool.Arguments) are
+// free-form maps, and adding "properties": {} causes Codex/OpenAI backends to
+// strip all keys to {}.
 func normalizeJSONSchema(in map[string]any) map[string]any {
+	return normalizeJSONSchemaNode(in, true)
+}
+
+func normalizeJSONSchemaNode(in map[string]any, isRoot bool) map[string]any {
 	if in == nil {
 		return nil
 	}
@@ -701,12 +747,12 @@ func normalizeJSONSchema(in map[string]any) map[string]any {
 		}
 		switch typed := v.(type) {
 		case map[string]any:
-			out[k] = normalizeJSONSchema(typed)
+			out[k] = normalizeJSONSchemaNode(typed, false)
 		case []any:
 			arr := make([]any, len(typed))
 			for i, elem := range typed {
 				if m, ok := elem.(map[string]any); ok {
-					arr[i] = normalizeJSONSchema(m)
+					arr[i] = normalizeJSONSchemaNode(m, false)
 				} else {
 					arr[i] = elem
 				}
@@ -716,9 +762,11 @@ func normalizeJSONSchema(in map[string]any) map[string]any {
 			out[k] = v
 		}
 	}
-	if t, _ := out["type"].(string); t == "object" {
-		if _, hasProps := out["properties"]; !hasProps {
-			out["properties"] = map[string]any{}
+	if isRoot {
+		if t, _ := out["type"].(string); t == "object" {
+			if _, hasProps := out["properties"]; !hasProps {
+				out["properties"] = map[string]any{}
+			}
 		}
 	}
 	return out

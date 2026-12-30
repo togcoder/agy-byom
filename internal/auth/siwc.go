@@ -240,6 +240,8 @@ func (m *SIWCManager) BeginSignInWithMode(existingID string, reconsent bool, mod
 	m.signInOwned = true
 	now := m.now().UTC()
 	m.signInState = SignInStatus{Status: "starting", StartedAt: now, UpdatedAt: now}
+	// Snapshot now: the flow below may finish before this function returns.
+	started := m.signInState
 	m.loginMu.Unlock()
 
 	go func() {
@@ -277,7 +279,7 @@ func (m *SIWCManager) BeginSignInWithMode(existingID string, reconsent bool, mod
 		}
 		m.loginMu.Unlock()
 	}()
-	return m.SignInStatus(), nil
+	return started, nil
 }
 
 func NewSIWCManager(storagePath string, httpClient *http.Client) *SIWCManager {

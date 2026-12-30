@@ -9,3 +9,4 @@
 # `text=auto` lets Git auto-detect binary files (images, archives) and leave
 # them untouched; `eol=lf` forces LF for everything else.
 * text=auto eol=lf
+*.cmd text eol=crlf

@@ -249,7 +249,7 @@ func cmdAddProvider(args []string) error {
 	presetFlag := fs.String("preset", "", "Provider preset (for example: anthropic, openai, nvidia, mistral, ollama)")
 	idFlag := fs.String("id", "", "Provider ID")
 	nameFlag := fs.String("name", "", "Display name")
-	apiFlag := fs.String("api", "", "API dialect: anthropic-messages | openai-compatible | openai-responses | kiro")
+	apiFlag := fs.String("api", "", "API dialect: anthropic-messages | openai-compatible | openai-responses | gemini-native | kiro")
 	authFlag := fs.String("auth", "", "Auth type: apiKey | bearer | none | chatgpt-oauth")
 	baseURLFlag := fs.String("base-url", "", "Provider base URL")
 	accountIDFlag := fs.String("account-id", "", "Provider account ID (required for Workers AI)")
@@ -263,7 +263,7 @@ func cmdAddProvider(args []string) error {
 	reasoningFlag := fs.String("reasoning", "", "Reasoning support: auto|on|off (default: auto)")
 	effortsFlag := fs.String("efforts", "", "Comma-separated thinking levels: minimal,low,medium,high,xhigh,max,ultra")
 	defaultEffortFlag := fs.String("default-effort", "", "Default thinking level (must be in --efforts when set)")
-	thinkingModeFlag := fs.String("thinking-mode", "", "Thinking mode: enabled|off|anthropic-adaptive")
+	thinkingModeFlag := fs.String("thinking-mode", "", "Thinking mode: enabled|off|anthropic-adaptive|gemini-level")
 	hiddenFlag := fs.Bool("hidden", false, "Keep the models routable but hide them from the Antigravity picker")
 	syncFlag := fs.Bool("sync", false, "Apply Antigravity sync after saving")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
@@ -315,7 +315,7 @@ func cmdAddProvider(args []string) error {
 		authType = p.AuthType
 	}
 	if authType == "" {
-		if api == "anthropic-messages" {
+		if api == "anthropic-messages" || api == "gemini-native" {
 			authType = "apiKey"
 		} else {
 			authType = "bearer"
@@ -380,8 +380,8 @@ func cmdAddProvider(args []string) error {
 		return fail(fmt.Errorf("--default-effort %q needs --efforts that includes it (default efforts are low,medium,high)", defaultEffort))
 	}
 	thinkingMode := strings.ToLower(strings.TrimSpace(*thinkingModeFlag))
-	if thinkingMode != "" && thinkingMode != "enabled" && thinkingMode != "off" && thinkingMode != "anthropic-adaptive" {
-		return fail(fmt.Errorf("--thinking-mode must be enabled, off or anthropic-adaptive (got %q)", *thinkingModeFlag))
+	if thinkingMode != "" && thinkingMode != "enabled" && thinkingMode != "off" && thinkingMode != "anthropic-adaptive" && thinkingMode != "gemini-level" {
+		return fail(fmt.Errorf("--thinking-mode must be enabled, off, anthropic-adaptive or gemini-level (got %q)", *thinkingModeFlag))
 	}
 
 	if reasoningMode == "off" && (len(efforts) > 0 || defaultEffort != "" || thinkingMode != "") {
@@ -435,6 +435,9 @@ func cmdAddProvider(args []string) error {
 			}
 		}
 		reasoning := presetModel.Reasoning || api == "anthropic-messages" || api == "openai-responses"
+		if api == "gemini-native" {
+			reasoning = config.GeminiModelThinks(mid)
+		}
 		switch reasoningMode {
 		case "on":
 			reasoning = true
@@ -462,8 +465,15 @@ func cmdAddProvider(args []string) error {
 			mc.Inputs = append([]string(nil), presetModel.Inputs...)
 		}
 		if mc.Reasoning {
+			defaultMode := "anthropic-adaptive"
+			if api == "gemini-native" {
+				defaultMode = "gemini-level"
+				if strings.Contains(strings.ToLower(mid), "gemini-2.5") {
+					defaultMode = "enabled" // 2.5 takes thinkingBudget
+				}
+			}
 			mc.Thinking = config.ThinkingConfig{
-				Mode:         "anthropic-adaptive",
+				Mode:         defaultMode,
 				Efforts:      []string{"low", "medium", "high"},
 				DefaultLevel: "high",
 			}

@@ -411,7 +411,7 @@
             <div class="hi-tab-list" role="tablist" aria-label="Install method">
               <button type="button" class="hi-tab active" role="tab" aria-selected="true" data-cmd="npx -y agy-byom@latest install">npm (Recommended)</button>
               <button type="button" class="hi-tab" role="tab" aria-selected="false" data-cmd="curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash">Linux / macOS</button>
-              <button type="button" class="hi-tab" role="tab" aria-selected="false" data-cmd="irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex">Windows</button>
+              <button type="button" class="hi-tab" role="tab" aria-selected="false" data-cmd="npx.cmd -y agy-byom@latest install">Windows</button>
             </div>
             <span class="install-sub">SHA-256 verified</span>
           </div>
@@ -499,10 +499,10 @@
         </div>
         <div class="install-row">
           <div>
-            <div class="install-label">Windows (PowerShell)</div>
-            <div class="install-sub">Fallback if Node.js is unavailable</div>
+            <div class="install-label">Windows (CMD / PowerShell)</div>
+            <div class="install-sub">No Node.js required (zero .ps1)</div>
           </div>
-          <pre><code>irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex</code></pre>
+          <pre><code>curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "%TEMP%\agy-byom-get.cmd" &amp;&amp; "%TEMP%\agy-byom-get.cmd"</code></pre>
         </div>
         <div class="install-row">
           <div>

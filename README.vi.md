@@ -56,15 +56,27 @@ npx -y agy-byom@latest install
 curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
 ```
 
-**Windows** (cách dự phòng bằng PowerShell khi chưa có Node.js — `npx` tránh bị chặn script `irm | iex` / `.ps1`, nhưng Smart App Control trên Windows 11 vẫn có thể chặn `agy-byom.exe` chưa được ký Authenticode; xem [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#windows)):
+**Windows** (khuyên dùng khi có Node.js 18+ — dùng `npx.cmd` để PowerShell không chặn `npx.ps1` do `ExecutionPolicy`; chạy được cả trong PowerShell lẫn Command Prompt; AI agent nên thêm `--no-restart`):
 
 ```powershell
-irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
+npx.cmd -y agy-byom@latest install
+```
+
+Cách dự phòng khi chưa có Node.js (không dùng `.ps1`; Smart App Control trên Windows 11 vẫn có thể chặn `agy-byom.exe` chưa được ký Authenticode; xem [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#windows)):
+
+```cmd
+curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "%TEMP%\agy-byom-get.cmd" && "%TEMP%\agy-byom-get.cmd"
+```
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.cmd -o "$env:TEMP\agy-byom-get.cmd"; if ($?) { & "$env:TEMP\agy-byom-get.cmd" }
 ```
 
 Tải bản phát hành cho đúng hệ điều hành, **kiểm SHA-256**, cài service nền và phần tích hợp Antigravity, rồi cài plugin. **Trình cài qua npm còn tự thêm `agy-byom` vào PATH và tự tải lại Antigravity đang chạy** (`--no-restart` để bỏ qua bước tải lại). Muốn cập nhật thì chạy lại; cấu hình được giữ nguyên. Có gì lạ? `agy-byom verify`, rồi `agy-byom fix`, rồi `agy-byom report`.
 
 [Privacy policy](PRIVACY.md) · [Code signing policy](docs/CODE_SIGNING.md)
+
+Bản phát hành Windows hiện chưa được ký; SignPath đang xem xét cấu hình ký của dự án. Khi bắt đầu ký: Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ## Tổng quan
 
@@ -114,7 +126,7 @@ Khi đó model của bạn đứng đầu danh sách Orchestrator và Executor, 
 **Điều kiện cần**
 
 - Google Antigravity (App 2.x, IDE 2.9+ hoặc CLI `agy`), đã mở và đăng nhập bằng tài khoản Google ít nhất một lần. agy-byom không đụng tới phiên đăng nhập đó.
-- Linux, macOS hoặc Windows, có `curl` (Linux/macOS), PowerShell (Windows) hoặc Node.js 18+ (mọi hệ điều hành, cho trình cài `npx`). Không cần cài Go.
+- Linux, macOS hoặc Windows, có `curl` (Linux/macOS), `curl.exe` (Windows, có sẵn) hoặc Node.js 18+ (mọi hệ điều hành, cho trình cài `npx` / `npx.cmd`). Không cần cài Go.
 - Một nguồn model: API key (OpenRouter, DeepSeek, Anthropic...), tài khoản ChatGPT Subscription, hoặc runtime cục bộ như Ollama.
 - Cổng `24180` trên `127.0.0.1` đang trống.
 
@@ -131,7 +143,7 @@ Dán đoạn này cho AI agent của bạn (Claude Code, Codex, Cursor, ...):
 
 **Dành cho AI agent: làm theo các bước sau theo thứ tự.** Hỏi người dùng trước mọi bước có đánh dấu *(hỏi)*, không in hay ghi log API key hoặc token, và không tự đóng Antigravity của người dùng.
 
-1. **Kiểm tra điều kiện.** Antigravity đã được cài, đã mở và đăng nhập ít nhất một lần *(hỏi nếu chưa chắc)*. Có Node.js 18+ (`node --version`), hoặc `curl` (Linux/macOS), hoặc PowerShell (Windows). Cổng `24180` trên `127.0.0.1` đang trống.
+1. **Kiểm tra điều kiện.** Antigravity đã được cài, đã mở và đăng nhập ít nhất một lần *(hỏi nếu chưa chắc)*. Có Node.js 18+ (`node --version`), `curl` (Linux/macOS), hoặc `curl.exe` (Windows). Cổng `24180` trên `127.0.0.1` đang trống.
 2. **Cài đặt** bằng lệnh đúng với hệ điều hành ở mục [Cài đặt chỉ một lệnh](#cài-đặt-chỉ-một-lệnh).
 3. **Kiểm tra.** `agy-byom doctor` phải cho thấy gateway đang chạy và `inSync=true`. Nếu báo `agy-byom: command not found`, thêm `~/.local/bin` vào `PATH` (Linux/macOS, [chi tiết macOS](docs/TROUBLESHOOTING_MACOS.md)) hoặc gọi binary bằng đường dẫn đầy đủ.
 4. **Thêm model** *(hỏi nguồn nào: API key, ChatGPT, Kiro hay runtime cục bộ)* bằng các lệnh ở bước 2 bên dưới. Key để trong biến môi trường và truyền bằng `--api-key-env`, không gõ vào lịch sử shell.
@@ -180,8 +192,8 @@ agy-byom uninstall [--purge]   # gỡ service và mọi thiết lập đã thêm
 
 | Service | Linux | macOS | Windows |
 |---|---|---|---|
-| Chạy dưới dạng | unit `systemd --user` tên `agy-byom.service` | LaunchAgent `io.agy.byom` | mục Startup `agy-byom.vbs` |
-| Trạng thái / log | `systemctl --user status agy-byom.service`, `journalctl --user -u agy-byom.service -n 50 --no-pager` | `launchctl print gui/$(id -u)/io.agy.byom`, log `~/Library/Logs/agy-byom.log` | `agy-byom status` |
+| Chạy dưới dạng | unit `systemd --user` tên `agy-byom.service` | LaunchAgent `io.agy.byom` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`agy-byom serve --supervise`) |
+| Trạng thái / log | `systemctl --user status agy-byom.service`, `journalctl --user -u agy-byom.service -n 50 --no-pager` | `launchctl print gui/$(id -u)/io.agy.byom`, log `~/Library/Logs/agy-byom.log` | `agy-byom status`, log `%APPDATA%\agy-byom\logs\gateway.log` |
 
 Chi tiết theo hệ điều hành: [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
 
@@ -283,7 +295,7 @@ Gateway không cần lấy thông tin đăng nhập từ kho tài khoản Google
 
 ## Điểm nổi bật
 
-- **Mọi giao thức provider:** Anthropic Messages, OpenAI Chat Completions và OpenAI Responses, có prompt-cache breakpoint và hỗ trợ thinking.
+- **Mọi giao thức provider:** Anthropic Messages, OpenAI Chat Completions, OpenAI Responses và Gemini gốc (`gemini-native`), có prompt-cache breakpoint và hỗ trợ thinking. Audio đính kèm dùng được với model khai báo đầu vào `audio` qua Chat Completions (WAV, MP3), Gemini gốc (WAV, MP3, M4A, AAC, FLAC, Ogg, WebM và các loại khác) và đăng nhập ChatGPT (thêm MP4/M4A).
 - **Nhóm nhiều tài khoản ChatGPT** (Free, Plus, Pro): xoay vòng, tự cooldown khi gặp 429, thanh quota trực tiếp từng tài khoản.
 - **Kiro subscription:** đăng nhập qua trình duyệt hoặc dùng lại phiên có sẵn, xem credit trực tiếp.
 - **Orchestrator + Executor + `/swarm`:** trộn model của bạn với model gốc; bộ nhớ replay phía server tránh lỗi `INVALID_THOUGHT_SIGNATURE` giữa các model.
@@ -356,8 +368,8 @@ Cài đặt và cập nhật dùng chung một lệnh: xem [Cài đặt chỉ m�
 - **Trình cài đặt làm gì:** tải binary bản phát hành, kiểm SHA-256 với `SHA256SUMS.txt` (dừng nếu không khớp, trừ khi đặt `AGY_BYOM_SKIP_CHECKSUM=1`), đăng ký service người dùng (`systemd --user` trên Linux, `LaunchAgent` trên macOS, Startup trên Windows), cài plugin BYOM Studio và đồng bộ App, IDE, CLI. Không bao giờ patch file Antigravity.
 - **Trình cài qua npm:** không phụ thuộc gói nào, không có script cài đặt; không ghi gì ngoài thư mục cài trước khi checksum đạt; `--binary-only` dừng sau bước tải và kiểm. Chi tiết: [packages/npm/agy-byom](packages/npm/agy-byom/README.md).
 - **macOS:** thêm `~/.local/bin` vào `PATH` một lần: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`. Lỗi service, hook hay TLS: [docs/TROUBLESHOOTING_MACOS.md](docs/TROUBLESHOOTING_MACOS.md).
-- **Windows:** `get.ps1` dừng các tiến trình `agy-byom` đang chạy và chuyển binary đang bị khóa thành `agy-byom.exe.old` trước khi thay.
-- **Windows, mở bình thường:** Windows không có login shell để Antigravity đọc, nên bộ cài ghi `CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL` (và `GEMINI_API_KEY=agy-byom-local` khi chưa có key) vào biến môi trường của user. App, IDE và `agy` mở từ Start menu, taskbar hay terminal mới đều đi qua gateway; model gốc vẫn đi thẳng tới Google. Giá trị bạn tự đặt được giữ nguyên. Giống hook trên Linux/macOS, các biến này chỉ có khi gateway đang chạy: gateway ghi khi khởi động và gỡ khi tắt, nên mở Antigravity lúc gateway tắt thì vẫn dùng như chưa cài agy-byom. `agy-byom uninstall` gỡ các biến này; đặt `AGY_BYOM_NO_USER_ENV=1` trước `agy-byom sync-antigravity` để tắt.
+- **Windows:** `get.cmd` thay thế trình cài `.ps1` cũ (build từ mã nguồn dùng `install.cmd`), dừng `agy-byom serve` an toàn qua Named Win32 Event và chuyển binary đang bị khóa thành `agy-byom.exe.old` trước khi thay. Mục `Startup\agy-byom.vbs` cũ được tự động xóa khi `install` và `uninstall`.
+- **Windows, mở bình thường:** Windows không có login shell để Antigravity đọc, nên bộ cài ghi `CLOUD_CODE_URL`, `GOOGLE_GEMINI_BASE_URL`, `AICODE_ENDPOINT_URL`, `SSL_CERT_FILE` (trỏ tới `ca-bundle.pem` tạo từ Windows Root CAs qua `crypt32.dll` gốc) và `GEMINI_API_KEY=agy-byom-local` (khi chưa có key) vào biến môi trường của user. App, IDE và `agy` mở từ Start menu, taskbar hay terminal mới đều đi qua gateway; model gốc vẫn đi thẳng tới Google. Giá trị bạn tự đặt được giữ nguyên. Giống hook trên Linux/macOS, các biến này chỉ có khi gateway đang chạy: gateway ghi khi khởi động và gỡ khi tắt, nên mở Antigravity lúc gateway tắt thì vẫn dùng như chưa cài agy-byom. `agy-byom uninstall` gỡ các biến này; đặt `AGY_BYOM_NO_USER_ENV=1` trước `agy-byom sync-antigravity` để tắt.
 
 **Tự cập nhật** (kiểm SHA-256; thay binary, làm mới plugin, đồng bộ lại Antigravity, khởi động lại service):
 
@@ -506,6 +518,12 @@ Muốn góp mặt? Đọc [Tự build từ mã nguồn & đóng góp](#tự-buil
 - [G0-0000](https://github.com/G0-0000) — cờ reasoning/effort cho `add-provider` ([PR #43](https://github.com/minhdevtry/agy-byom/pull/43)), `customModels` dạng object theo nhãn cho agy 1.5.30+ ([PR #49](https://github.com/minhdevtry/agy-byom/pull/49)) và các mức thinking OpenAI mở rộng ([PR #44](https://github.com/minhdevtry/agy-byom/pull/44))
 - [merterenturkucu](https://github.com/merterenturkucu) — icon thương hiệu và provider trong model picker ([PR #81](https://github.com/minhdevtry/agy-byom/pull/81)); ChatGPT OAuth Fast mode ([PR #92](https://github.com/minhdevtry/agy-byom/pull/92))
 - [tutamdev](https://github.com/tutamdev) — Windows first-model fix and testing ([PR #93](https://github.com/minhdevtry/agy-byom/pull/93))
+- [enderzcx](https://github.com/enderzcx) — stream body Cloud Code quá lớn ([PR #104](https://github.com/minhdevtry/agy-byom/pull/104))
+- [niyyistorm](https://github.com/niyyistorm) — mức thinking "Off" ([PR #107](https://github.com/minhdevtry/agy-byom/pull/107))
+- [SUGirlBae](https://github.com/SUGirlBae) — dialect Gemini gốc ([PR #118](https://github.com/minhdevtry/agy-byom/pull/118))
+- [aabbfa](https://github.com/aabbfa) — test gateway dùng API key ([PR #103](https://github.com/minhdevtry/agy-byom/pull/103))
+- [kang49](https://github.com/kang49) — xác nhận CA bundle trên Windows ([PR #111](https://github.com/minhdevtry/agy-byom/pull/111))
+- [null000000000](https://github.com/null000000000) — chẩn đoán CA bundle trên Windows ([PR #98](https://github.com/minhdevtry/agy-byom/pull/98))
 - [JIUSHIQINGSHAN](https://github.com/JIUSHIQINGSHAN) — đề xuất cho transport upstream theo `HTTP_PROXY` và test hồi quy ([PR #38](https://github.com/minhdevtry/agy-byom/pull/38))
 - [khoalx18](https://github.com/khoalx18) — chẩn đoán lỗi `MissingSessionID` của OpenCode Go ([Issue #31](https://github.com/minhdevtry/agy-byom/issues/31))
 - [NVUAcademy](https://github.com/NVUAcademy) — chẩn đoán lỗi trình cài trên Windows PowerShell 5.1 ([Issue #34](https://github.com/minhdevtry/agy-byom/issues/34))

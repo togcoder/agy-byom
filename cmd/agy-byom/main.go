@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,7 @@ import (
 	byomplugin "agy-byom/internal/plugin"
 	"agy-byom/internal/server"
 	"agy-byom/internal/telemetry"
+	"agy-byom/internal/termux"
 	"agy-byom/internal/version"
 )
 
@@ -42,6 +44,7 @@ func printCLIErrorJSON(msg string) {
 }
 
 func main() {
+	termux.Setup()
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(0)
@@ -126,7 +129,7 @@ func printUsage() {
 	fmt.Printf(`agy-byom v%s — Local BYOM / BYOK Gateway & Studio for Google Antigravity
 
 Usage:
-  agy-byom serve [--port 24180] [--config path]      Start loopback gateway (UI: BYOM Studio plugin)
+  agy-byom serve [--port 24180] [--config path] [--supervise]  Start loopback gateway (UI: BYOM Studio plugin)
   agy-byom add-provider [flags] [--account-id id]    Add or update a provider & model (great for scripts/agents)
   agy-byom presets [--json]                          List provider preset keys
   agy-byom settings [--proxy-url url|--clear-proxy] [--fallback-on-statuses list] [--hide|--unhide provider/model] [--sync] [--json]  Show or change proxy, fallback statuses & hidden models
@@ -158,7 +161,12 @@ func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	portFlag := fs.Int("port", 0, "Override listen port on 127.0.0.1")
+	supervise := fs.Bool("supervise", false, "Run crash-recovery supervisor loop for the gateway")
 	_ = fs.Parse(args)
+
+	if *supervise {
+		return cmdServeSupervise(*cfgPath, *portFlag)
+	}
 
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
@@ -205,6 +213,12 @@ func cmdServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	stopShutdownEvent, evErr := antigravity.ListenShutdownEvent(stop)
+	if evErr != nil {
+		fmt.Fprintf(os.Stderr, "! Warning: could not create Windows shutdown event: %v\n", evErr)
+	}
+	defer stopShutdownEvent()
 
 	srv.SetShutdownFunc(stop)
 
@@ -1035,12 +1049,26 @@ func danglingRoutingRefs(cfg config.Config) []string {
 		return false
 	}
 
-	var out []string
-	check := func(field, ref string) {
-		if strings.TrimSpace(ref) == "" || resolves(ref) {
-			return
+	// The router matches pool entries only as provider/modelID, so bare IDs and
+	// aliases are dangling there.
+	resolvesFull := func(ref string) bool {
+		pid, id, _ := strings.Cut(strings.TrimSpace(ref), "/")
+		for _, m := range providers[strings.ToLower(pid)].Models {
+			if strings.EqualFold(m.ID, id) {
+				return true
+			}
 		}
+		return false
+	}
+
+	var out []string
+	report := func(field, ref string) {
 		out = append(out, fmt.Sprintf("routing.%s points at %q, which is not a configured provider/model", field, ref))
+	}
+	check := func(field, ref string) {
+		if strings.TrimSpace(ref) != "" && !resolves(ref) {
+			report(field, ref)
+		}
 	}
 	check("defaultModel", cfg.Routing.DefaultModel)
 	check("backgroundModel", cfg.Routing.BackgroundModel)
@@ -1056,6 +1084,20 @@ func danglingRoutingRefs(cfg config.Config) []string {
 	}
 	for i, ref := range cfg.Routing.FallbackOrder {
 		check(fmt.Sprintf("fallbackOrder[%d]", i), ref)
+	}
+	if len(cfg.Routing.FallbackPools) > 0 {
+		poolNames := make([]string, 0, len(cfg.Routing.FallbackPools))
+		for name := range cfg.Routing.FallbackPools {
+			poolNames = append(poolNames, name)
+		}
+		sort.Strings(poolNames)
+		for _, poolName := range poolNames {
+			for i, ref := range cfg.Routing.FallbackPools[poolName].Models {
+				if !resolvesFull(ref) {
+					report(fmt.Sprintf("fallbackPools.%s[%d]", poolName, i), ref)
+				}
+			}
+		}
 	}
 	return out
 }
@@ -1177,6 +1219,16 @@ func cmdInstall(args []string) error {
 		return err
 	}
 	fmt.Println("✓", msg)
+
+	if runtime.GOOS == "windows" {
+		if exe, eerr := os.Executable(); eerr == nil {
+			if added, perr := antigravity.EnsureWindowsUserPath(filepath.Dir(exe)); perr != nil {
+				fmt.Fprintf(os.Stderr, "! Warning: could not update Windows user PATH: %v\n", perr)
+			} else if added {
+				fmt.Printf("✓ Added %s to Windows user PATH\n", filepath.Dir(exe))
+			}
+		}
+	}
 
 	if *syncAgy && store != nil {
 		if st, serr := antigravity.ApplySync(store.Get()); serr == nil {

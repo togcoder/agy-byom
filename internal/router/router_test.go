@@ -641,3 +641,62 @@ func TestCompactionRoutingAndEffortPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestAudioMultimodalAutoRoute(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers[1].API = "openai-compatible" // a dialect that can send audio
+	cfg.Providers[1].Models[0].Inputs = []string{"text", "image", "audio", "video"}
+	cfg.Routing.MultimodalAutoRoute = true
+	cfg.Routing.MultimodalModel = "qwen/qwen4-max"
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{HasAudio: true}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("resolve audio: %v", err)
+	}
+	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "multimodal-reroute" {
+		t.Fatalf("expected audio multimodal reroute to qwen, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
+	}
+}
+
+func TestAudioBearingMP4AcceptsEitherCapability(t *testing.T) {
+	cfg := testConfig()
+	// Only Codex forwards audio/mp4, so audio capability counts there alone.
+	cfg.Providers[1].API, cfg.Providers[1].AuthType = "openai-responses", "chatgpt-oauth"
+	cfg.Providers[1].Models[0].Inputs = []string{"text", "audio"}
+	cfg.Providers[1].Models = append(cfg.Providers[1].Models,
+		config.ModelConfig{ID: "video-only", Enabled: true, Inputs: []string{"text", "video"}},
+		config.ModelConfig{ID: "text-only", Enabled: true, Inputs: []string{"text"}})
+	cfg.Routing.MultimodalAutoRoute = true
+	cfg.Routing.MultimodalModel = "qwen/qwen4-max"
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max", "qwen/text-only", "qwen/video-only"}
+	sig := protocol.RequestSignals{HasAudioMP4: true}
+
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", sig, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "multimodal-reroute" {
+		t.Fatalf("expected reroute to audio-only target, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
+	}
+	if len(plan.Fallbacks) != 1 || plan.Fallbacks[0].Ref != "qwen/video-only" {
+		t.Fatalf("expected only the video target as fallback, got %+v", plan.Fallbacks)
+	}
+
+	for _, ref := range []string{"qwen/qwen4-max", "qwen/video-only"} {
+		plan, err = Resolve(cfg, ref, sig, NewGuard(cfg.Guardrails))
+		if err != nil || plan.Primary.Ref != ref {
+			t.Fatalf("%s is capable and must be kept, got %s (%v)", ref, plan.Primary.Ref, err)
+		}
+	}
+
+	// A real video requirement is not satisfied by audio capability.
+	plan, err = Resolve(cfg, "qwen/qwen4-max", protocol.RequestSignals{HasVideo: true, HasAudioMP4: true}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("resolve video: %v", err)
+	}
+	for _, fb := range plan.Fallbacks {
+		if fb.Ref != "qwen/video-only" {
+			t.Fatalf("non-video fallback for a silent clip: %s", fb.Ref)
+		}
+	}
+}

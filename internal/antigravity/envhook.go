@@ -159,7 +159,11 @@ func GetDesktopHookStatus() DesktopHookStatus {
 // windowsLaunchScript renders launch-antigravity.cmd. cmd.exe needs CRLF
 // line endings and ASCII-only REM text: an LF file with a UTF-8 em dash
 // makes it misparse the REM line (#34).
-func windowsLaunchScript(baseURL, bundlePath string) string {
+func windowsLaunchScript(baseURL string) string {
+	return windowsLaunchScriptWithBundle(baseURL, "")
+}
+
+func windowsLaunchScriptWithBundle(baseURL, bundlePath string) string {
 	sslLine := ""
 	if bundlePath != "" {
 		sslLine = fmt.Sprintf("if \"%%SSL_CERT_FILE%%\"==\"\" set \"SSL_CERT_FILE=%s\"\n", bundlePath)
@@ -215,13 +219,13 @@ func InstallDesktopHook(cfg config.Config) (DesktopHookStatus, error) {
 
 	if runtime.GOOS == "windows" {
 		certPaths, _ := EnsureLocalCerts(DefaultCertsDir(filepath.Dir(envPath)))
-		if err := os.WriteFile(envPath, []byte(windowsLaunchScript(baseURL, certPaths.BundlePath)), 0o644); err != nil {
+		if err := os.WriteFile(envPath, []byte(windowsLaunchScriptWithBundle(baseURL, certPaths.BundlePath)), 0o644); err != nil {
 			return DesktopHookStatus{}, err
 		}
 		// Not fatal: the launcher still works when the user environment
 		// cannot be written. Only while the gateway answers: the running
 		// gateway writes it at start and takes it out when it stops.
-		kept, uerr := syncWindowsUserEnv(baseURL, certPaths.BundlePath, gatewayAnswers(baseURL))
+		kept, uerr := syncWindowsUserEnvWithBundle(baseURL, certPaths.BundlePath, gatewayAnswers(baseURL))
 		st := GetDesktopHookStatus()
 		st.UserEnvKept = kept
 		if uerr != nil {
@@ -352,8 +356,9 @@ func RemoveDesktopHook() (DesktopHookStatus, error) {
 			return DesktopHookStatus{}, err
 		}
 		st := GetDesktopHookStatus()
-		if _, err := syncWindowsUserEnv("", "", false); err != nil {
+		if _, err := syncWindowsUserEnv("", false); err != nil {
 			st.UserEnvError = err.Error()
+			return st, err
 		}
 		st.UserEnv = false
 		return st, nil

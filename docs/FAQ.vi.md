@@ -50,6 +50,26 @@ agy-byom chỉ liệt kê những gì ChatGPT báo là tài khoản của bạn 
 
 Đang theo dõi ở [#52](https://github.com/minhdevtry/agy-byom/issues/52). Cuộc hội thoại sau khi fork gửi request thẳng tới Google mà không đi qua gateway, nên agy-byom không hề thấy; có vẻ đây là logic fork của chính `agy`. Cách tạm: chọn lại model BYOM trong cuộc hội thoại đã fork.
 
+## Làm sao để thêm gateway dùng API key khi đã đăng nhập ChatGPT?
+
+Chọn ID provider chưa dùng. Nếu dùng lại ID, lệnh sẽ cập nhật provider hiện có. Đặt biến môi trường `TEAM_GATEWAY_KEY` bằng key do gateway cấp, rồi thay URL và ID model trong ví dụ bên dưới. Giữ riêng phiên đăng nhập ChatGPT. Không sao chép token OAuth hay header của provider khác vào cấu hình này.
+
+```bash
+agy-byom add-provider --id team-gateway --base-url https://gateway.example/team/v1 \
+  --api openai-compatible --auth bearer --api-key-env TEAM_GATEWAY_KEY \
+  --model example-model
+```
+
+Chọn cặp tham số phù hợp với giao thức của gateway. Với URL cơ sở trên, nút **Test** trong BYOM Studio gửi yêu cầu POST đến đường dẫn tương ứng.
+
+| `--api` | `--auth` | Đường dẫn |
+| --- | --- | --- |
+| `openai-compatible` | `bearer` | `/team/v1/chat/completions` |
+| `openai-responses` | `bearer` | `/team/v1/responses` |
+| `anthropic-messages` | `apiKey` | `/team/v1/messages` |
+
+Nếu gặp lỗi 404, hãy kiểm tra đường dẫn cơ sở và giao thức. Với lỗi 401, kiểm tra key của gateway và kiểu xác thực. `--api-key-env` giúp tránh để lộ key trên dòng lệnh, nhưng CLI vẫn [lưu key trên máy](../PRIVACY.md).
+
 ## Request bị lỗi
 
 ### HTTP 400 nhắc tới tool call, tool ID hoặc thought signature
@@ -64,11 +84,39 @@ Key sai, hết hạn hoặc không có quyền với model đó. `agy-byom docto
 
 Mặc định gateway chỉ chuyển sang model dự phòng khi lỗi mạng, `5xx`, `408`, `429` và tràn context. Thêm mã khác bằng `agy-byom settings --fallback-on-statuses 402,403` (nhận mã cụ thể, `4xx`, `5xx` hoặc `any`; các lỗi nhóm 400 do chính request vẫn bị giới hạn như đã nêu ở trên).
 
+### Giữ fallback trong một nhóm key hoặc model (fallback pool)
+
+Mặc định mọi model dùng chung `routing.fallbackOrder`, sau đó đến các model còn lại đang bật. Để tách riêng một nhóm, thêm nó vào `routing.fallbackPools` trong `config.json` hoặc tại **BYOM Studio → More → Routing → Fallback pools**:
+
+```json
+"fallbackPools": {
+  "carbon": { "models": ["paid-1/gemini-4-carbon", "paid-2/gemini-4-carbon"] }
+}
+```
+
+- Fallback chỉ hoạt động khi `routing.fallbackEnabled` đang bật.
+- Ghi mỗi mục dạng `provider/model-id`. ID model trần và alias bị bỏ qua, và `agy-byom doctor` sẽ báo.
+- Mỗi model chỉ thuộc một pool.
+- Pool được cô lập trừ khi đặt `"isolated": false`: khi model chính của request nằm trong pool, chỉ các thành viên của pool được thử. Với `false`, thành viên pool được thử trước, sau đó đến thứ tự chung.
+- Cô lập chỉ áp dụng cho fallback. Các luật định tuyến (tier, subagent, chuyển hướng đa phương tiện) vẫn chọn model chính, và model đó quyết định pool nào được dùng.
+
 ### Tôi đang đứng sau proxy của công ty
 
 Đặt `agy-byom settings --proxy-url http://proxy.example.net:8080`. Đích loopback luôn kết nối trực tiếp, `NO_PROXY` được tôn trọng, và `HTTP_PROXY`/`HTTPS_PROXY` áp dụng khi chưa đặt URL. Chi tiết: [Proxy cho kết nối ra ngoài](../README.vi.md#proxy-cho-kết-nối-ra-ngoài-tùy-chọn).
 
 ## Cài đặt, cập nhật và gỡ bỏ
+
+### Quay lại phiên bản cũ sau khi đã thêm provider `gemini-native`
+
+Bản 1.5.13 trở về trước không biết dialect `gemini-native` và từ chối toàn bộ cấu hình, nên không provider nào được nạp. Trước khi hạ cấp, hãy sao lưu rồi sửa `config.json` (`~/.config/agy-byom/` trên Linux, `~/Library/Application Support/agy-byom/` trên macOS, `%AppData%\agy-byom\` trên Windows). Với mỗi provider `gemini-native`, hãy xóa nó, hoặc nếu là Google AI Studio thì đặt:
+
+```json
+"api": "openai-compatible",
+"auth": "bearer",
+"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai"
+```
+
+Nếu đã hạ cấp rồi, sửa như trên và khởi động lại gateway.
 
 ### `agy-byom: command not found`
 
@@ -76,7 +124,7 @@ Thêm `~/.local/bin` vào `PATH`. Trên macOS: [TROUBLESHOOTING_MACOS.md, mục 
 
 ### Trình cài đặt Windows lỗi khi đọc `SHA256SUMS`
 
-Đã sửa từ v1.5.3 ([#34](https://github.com/minhdevtry/agy-byom/issues/34)). Chạy lại lệnh PowerShell một dòng trong [README](../README.vi.md#cài-đặt--cập-nhật) để lấy trình cài mới nhất.
+Đã sửa từ v1.5.3 ([#34](https://github.com/minhdevtry/agy-byom/issues/34)). Chạy lại `npx.cmd -y agy-byom@latest install` hoặc lệnh dự phòng `get.cmd` trong [README](../README.vi.md#cài-đặt--cập-nhật) để lấy trình cài mới nhất (trình cài `.ps1` đã được thay bằng `get.cmd` / `install.cmd`).
 
 ### `agy-byom check-update` báo 403 hoặc "update check failed"
 
